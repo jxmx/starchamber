@@ -29,7 +29,7 @@ func TestScoreOrder(t *testing.T) {
 	score := func(name string) float64 {
 		return Score(pol, pol.Rate(pol.TLS.Groups[name], on, 0, nil, nil), on)
 	}
-	order := []string{"X25519MLKEM768", "secp384r1", "sect409k1", "secp256r1", "x25519"}
+	order := []string{"X25519MLKEM768", "secp384r1", "sect409k1", "secp256r1", "secp192r1"}
 	for i := 1; i < len(order); i++ {
 		if a, b := score(order[i-1]), score(order[i]); !(a < b) {
 			t.Errorf("score(%s)=%.2f should be below score(%s)=%.2f", order[i-1], a, order[i], b)

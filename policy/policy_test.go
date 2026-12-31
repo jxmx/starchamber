@@ -37,7 +37,15 @@ func TestTransitions(t *testing.T) {
 		{"tls.groups", "sect409k1", "2032-12-31", "deprecated", 0},
 		{"tls.groups", "sect409k1", "2033-01-01", "disallowed", 0},
 		{"tls.groups", "X25519MLKEM768", "2040-01-01", "acceptable", 0},
-		{"tls.groups", "x25519", "2026-12-31", "disallowed", 0},
+		{"tls.groups", "x25519", "2026-12-31", "deprecated", 0},
+		{"tls.groups", "x25519", "2028-01-01", "disallowed", 0},
+		{"tls.groups", "x448", "2028-12-31", "acceptable", 0},
+		{"tls.groups", "x448", "2033-01-01", "disallowed", 0},
+		{"ssh.kex", "curve25519-sha256", "2026-12-31", "deprecated", 0},
+		{"ssh.kex", "sntrup761x25519-sha512@openssh.com", "2026-12-31", "deprecated", 0},
+		{"ssh.kex", "sntrup761x25519-sha512@openssh.com", "2028-01-01", "disallowed", 0},
+		{"tls12.key_exchange", "DH_anon", "2026-12-31", "forbidden_by_policy", 0},
+		{"tls12.key_exchange", "ECDH_anon", "2026-12-31", "forbidden_by_policy", 0},
 		{"ssh.macs", "hmac-sha1", "2030-12-31", "deprecated", 0},
 		{"ssh.macs", "hmac-sha1", "2031-01-01", "disallowed", 0},
 		{"ssh.host_key", "rsa-sha2-256", "2026-12-31", "acceptable", 2048},
@@ -118,7 +126,7 @@ func TestNextChange(t *testing.T) {
 		"secp384r1":      "deprecated 2029-01-01",
 		"secp256r1":      "disallowed 2028-01-01",
 		"X25519MLKEM768": "",
-		"x25519":         "",
+		"x25519":         "disallowed 2028-01-01",
 	}
 	for name, want := range cases {
 		r := p.Rate(p.TLS.Groups[name], on, 0, nil, nil)

@@ -34,6 +34,7 @@
 #   - ChaCha20-Poly1305, Camellia and ARIA are permitted in identifiers defined by a
 #     published standard (the TLS RFCs), plus SSH chacha20-poly1305@openssh.com.
 #   - TLS 1.0 and TLS 1.1 are always forbidden.
+#   - Anonymous (unauthenticated) TLS key exchange is always forbidden.
 
 [meta]
 policy_id = "nist-transitions-2026-12-30"
@@ -60,7 +61,7 @@ deprecated   = "NIST: may still be used, but the user accepts some security risk
 disallowed   = "NIST: no longer allowed for the stated use."
 forbidden_by_policy = "Forbidden by local policy, whatever the NIST status (see basis = \"local\")."
 not_approved = "Not a NIST-approved algorithm at all (e.g. MD5, RC4). Treated as forbidden."
-not_covered  = "Outside the NIST schedule (e.g. PSK or anonymous key exchange). Reported, not rated."
+not_covered  = "Outside the NIST schedule (e.g. PSK or SRP key exchange). Reported, not rated."
 
 # ---------------------------------------------------------------------------
 # Schedules
@@ -119,8 +120,11 @@ ecdh-b409 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh 
 ecdh-k571 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh K-571" }
 ecdh-b571 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh B-571" }
 ecdh-nonconforming = { schedule = "disallowed", basis = "nist", nist = "ecc-ka-nonconforming", note = "ECDH/ECMQV not conforming to SP 800-56A, e.g. on brainpool, secp256k1 or other non-NIST curves." }
-x25519 = { schedule = "disallowed", basis = "derived", nist = "ecc-ka-nonconforming", note = "NIST's catalog does not mention X25519. Curve25519 key agreement is not an SP 800-56A scheme, so it falls under 'ECDH not conforming to SP 800-56A': disallowed. Even if rated by strength (128-bit, like P-256) it would be disallowed from 2028-01-01." }
-x448 = { schedule = "disallowed", basis = "derived", nist = "ecc-ka-nonconforming", note = "NIST's catalog does not mention X448. Not an SP 800-56A scheme, so it falls under 'ECDH not conforming to SP 800-56A'." }
+# SP 800-131A Rev. 3 Table 6 rates EC DH by subgroup order and names Edwards25519
+# (224-383 bits) and Edwards448 (384 bits or more) as examples. X25519 and X448 are
+# key agreement on those same curves in Montgomery form (SP 800-186).
+x25519 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh, subgroup order 224-383 bits (SP 800-131A Rev. 3 Table 6: 'e.g., P-224, P-256, and Edwards25519')", note = "Curve25519 has a 252-bit subgroup order: rated like P-256." }
+x448 = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ecdh, subgroup order >= 384 bits (SP 800-131A Rev. 3 Table 6: 'e.g., P-384, P-521, and Edwards448')", note = "Curve448 has a 446-bit subgroup order: rated like P-384." }
 
 ffdh-safe-prime = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ffdh safe-prime, p >= 2048", min_bits = 2048, below_min = "disallowed", note = "Safe-prime groups are the RFC 3526 MODP groups and the RFC 7919 ffdhe groups listed in SP 800-56A." }
 ffdh-under-2048 = { schedule = "disallowed", basis = "nist", nist = "ffdh p < 2048" }
@@ -142,8 +146,8 @@ ml-kem-1024 = { schedule = "acceptable", basis = "nist", nist = "ml-kem ML-KEM-1
 hybrid-mlkem768-x25519 = { schedule = "acceptable", basis = "derived", nist = "ml-kem + hybrid note", note = "ML-KEM-768 is the approved input; X25519 is the additional input." }
 hybrid-mlkem768-p256 = { schedule = "acceptable", basis = "derived", nist = "ml-kem + hybrid note", note = "ML-KEM-768 is the approved input; stays acceptable after P-256 alone is disallowed on 2028-01-01." }
 hybrid-mlkem1024-p384 = { schedule = "acceptable", basis = "derived", nist = "ml-kem + hybrid note", note = "ML-KEM-1024 is the approved input." }
-hybrid-kyber-draft = { schedule = "not_approved", basis = "derived", note = "Pre-standard Kyber (e.g. X25519Kyber768Draft00) is not FIPS 203 ML-KEM, and X25519 is not approved, so no input is approved." }
-hybrid-sntrup761-x25519 = { schedule = "not_approved", basis = "derived", note = "Streamlined NTRU Prime is not NIST-approved and X25519 is not approved, so no input is approved." }
+hybrid-kyber-draft = { schedule = "ec-under-384-2028", basis = "derived", note = "Pre-standard Kyber (X25519Kyber768Draft00, SecP256r1Kyber768Draft00) is not FIPS 203 ML-KEM, so the X25519 or P-256 input is the only approved one: rated like it, forbidden once it is disallowed on 2028-01-01." }
+hybrid-sntrup761-x25519 = { schedule = "ec-under-384-2028", basis = "derived", note = "Streamlined NTRU Prime is not NIST-approved, so X25519 is the only approved input: rated like X25519, forbidden once it is disallowed on 2028-01-01." }
 
 # --- Digital signatures (NIST use: sign) ---
 ecdsa-p192 = { schedule = "disallowed", basis = "nist", nist = "ecdsa P-192, K-163, B-163" }
@@ -214,7 +218,8 @@ hmac-ascon-hash256 = { schedule = "disallowed", basis = "derived", nist = "hmac 
 tls10-tls11 = { schedule = "forbidden_by_policy", basis = "local", note = "TLS 1.0 and 1.1 are always forbidden." }
 
 # --- Outside the schedule ---
-unrated = { schedule = "not_covered", basis = "derived", note = "PSK, SRP, Kerberos and anonymous key exchange are not rated by the NIST schedule." }
+unrated = { schedule = "not_covered", basis = "derived", note = "PSK, SRP and Kerberos key exchange are not rated by the NIST schedule." }
+anonymous-key-exchange = { schedule = "forbidden_by_policy", basis = "local", note = "Anonymous key exchange does not authenticate the server, so anyone in the path can intercept the connection. Always forbidden." }
 
 # ---------------------------------------------------------------------------
 # TLS (also used for SMTP STARTTLS)
@@ -396,9 +401,9 @@ DH_RSA_EXPORT = { uses = ["ffdh-under-2048"] }
 DH_DSS_EXPORT = { uses = ["ffdh-under-2048", "dsa-sign"] }
 ECDH_RSA = { uses = [], negotiated = "cert_curve" }
 ECDH_ECDSA = { uses = [], negotiated = "cert_curve" }
-DH_anon = { uses = ["unrated"], note = "Unauthenticated." }
-DH_anon_EXPORT = { uses = ["ffdh-under-2048"] }
-ECDH_anon = { uses = ["unrated"], note = "Unauthenticated." }
+DH_anon = { uses = ["anonymous-key-exchange"], note = "No server authentication." }
+DH_anon_EXPORT = { uses = ["anonymous-key-exchange", "ffdh-under-2048"], note = "No server authentication." }
+ECDH_anon = { uses = ["anonymous-key-exchange"], note = "No server authentication." }
 PSK = { uses = ["unrated"] }
 DHE_PSK = { uses = ["unrated"], negotiated = "group" }
 ECDHE_PSK = { uses = ["unrated"], negotiated = "group" }
