@@ -1,0 +1,176 @@
+// Package report rates probe results against the policy and prints them.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"starchamber/policy"
+)
+
+// Finding is one rated item.
+type Finding struct {
+	Section    string             `json:"section"`
+	Name       string             `json:"name"`
+	Detail     string             `json:"detail,omitempty"`
+	Status     string             `json:"status"`
+	Category   string             `json:"category"`
+	Score      *float64           `json:"score,omitempty"` // 0 good .. 1 bad; absent if unrated
+	Next       *policy.Change     `json:"next_change,omitempty"`
+	Components []policy.Component `json:"components,omitempty"`
+}
+
+func (f *Finding) score() float64 {
+	if f.Score == nil {
+		return -1
+	}
+	return *f.Score
+}
+
+// Report is the result for one target.
+type Report struct {
+	Target   string    `json:"target"`
+	Protocol string    `json:"protocol"`
+	Date     string    `json:"evaluated_for"`
+	Policy   string    `json:"policy"`
+	Status   string    `json:"status"`
+	Category string    `json:"category"`
+	Findings []Finding `json:"findings"`
+	Notes    []string  `json:"notes,omitempty"`
+	Data     any       `json:"probe_data,omitempty"`
+
+	pol *policy.Policy
+	on  time.Time
+}
+
+// New starts a report.
+func New(pol *policy.Policy, on time.Time, target, protocol string) *Report {
+	return &Report{
+		Target: target, Protocol: protocol, Date: on.Format(time.DateOnly),
+		Policy: pol.Meta.PolicyID, Status: policy.Acceptable,
+		Category: pol.Category(policy.Acceptable), pol: pol, on: on,
+	}
+}
+
+// Add records a finding from a rating.
+func (r *Report) Add(section, name, detail string, rating policy.Rating) {
+	f := Finding{
+		Section: section, Name: name, Detail: detail,
+		Status: rating.Status, Category: r.pol.Category(rating.Status),
+		Next: rating.Next, Components: rating.Components,
+	}
+	if sc := Score(r.pol, rating, r.on); sc >= 0 {
+		f.Score = &sc
+	}
+	r.Findings = append(r.Findings, f)
+	r.Status = r.pol.Worse(r.Status, rating.Status)
+	r.Category = r.pol.Category(r.Status)
+}
+
+// Rate looks an identifier up in a table and records the finding. A missing
+// identifier is recorded as not covered.
+func (r *Report) Rate(section string, table policy.Table, name, detail string, bits int, extra []string, subst map[string][]string) {
+	r.RateAs(section, name, table, name, detail, bits, extra, subst)
+}
+
+// RateAs is Rate with a display name that differs from the table key.
+func (r *Report) RateAs(section, display string, table policy.Table, key, detail string, bits int, extra []string, subst map[string][]string) {
+	id, ok := table[key]
+	if !ok {
+		r.Add(section, display, detail, r.pol.Unlisted())
+		return
+	}
+	if detail == "" {
+		detail = id.Note
+	}
+	r.Add(section, display, detail, r.pol.Rate(id, r.on, bits, extra, subst))
+}
+
+// Note adds a free-text note.
+func (r *Report) Note(format string, args ...any) {
+	r.Notes = append(r.Notes, fmt.Sprintf(format, args...))
+}
+
+// ExitCode: 0 nothing worse than permitted (or unrated), 1 deprecated, 2 forbidden.
+func (r *Report) ExitCode() int {
+	switch r.Category {
+	case "forbidden":
+		return 2
+	case "deprecated":
+		return 1
+	}
+	return 0
+}
+
+// WriteJSON writes the report as JSON.
+func (r *Report) WriteJSON(w io.Writer) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(r)
+}
+
+// WriteText writes a human-readable report. verbose adds every component.
+func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
+	fmt.Fprintf(w, "%s %s\npolicy %s, evaluated for %s\n", r.Protocol, r.Target, r.Policy, r.Date)
+	section := ""
+	counts := map[string]int{}
+	worst := -1.0
+	for _, f := range r.Findings {
+		if f.Section != section {
+			section = f.Section
+			fmt.Fprintf(w, "\n%s\n", section)
+		}
+		counts[f.Category]++
+		worst = max(worst, f.score())
+		label := f.Category
+		if label != "permitted" {
+			label = strings.ToUpper(label)
+		}
+		var extra []string
+		if f.Detail != "" {
+			extra = append(extra, f.Detail)
+		}
+		if f.Next != nil {
+			extra = append(extra, fmt.Sprintf("%s from %s", r.pol.Category(f.Next.Status), f.Next.From))
+		}
+		line := "  " + pal.Paint(fmt.Sprintf("%-11s %s", label, f.Name), f.score())
+		if len(extra) > 0 {
+			line += "  (" + strings.Join(extra, "; ") + ")"
+		}
+		fmt.Fprintln(w, line)
+		for _, c := range f.Components {
+			if !verbose && c.Status == policy.Acceptable {
+				continue
+			}
+			text := c.Primitive + ": " + pal.Paint(c.Status, componentScore(r.pol, c.Status))
+			if c.Basis != "" && c.Basis != "nist" {
+				text += " [" + c.Basis + "]"
+			}
+			if verbose && c.Note != "" {
+				text += " - " + c.Note
+			}
+			fmt.Fprintf(w, "              - %s\n", text)
+		}
+		if f.Status == policy.NotCovered && len(f.Components) == 0 {
+			fmt.Fprintf(w, "              - not listed in the policy\n")
+		}
+	}
+	if len(r.Notes) > 0 {
+		fmt.Fprintf(w, "\nNotes\n")
+		for _, n := range r.Notes {
+			fmt.Fprintf(w, "  - %s\n", n)
+		}
+	}
+	if len(r.Findings) == 0 || worst < 0 {
+		worst = Score(r.pol, policy.Rating{Status: r.Status}, r.on)
+	}
+	fmt.Fprintf(w, "\nResult: %s (%d permitted, %d deprecated, %d forbidden, %d unrated)\n",
+		pal.Paint(strings.ToUpper(r.Category), worst),
+		counts["permitted"], counts["deprecated"], counts["forbidden"], counts["unrated"])
+	if pal.Enabled() {
+		fmt.Fprintf(w, "Scale: good %s bad   %s\n", pal.Bar(24), pal.Paint("unrated", -1))
+	}
+}

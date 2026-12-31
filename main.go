@@ -1,0 +1,230 @@
+// Command starchamber checks TLS, SMTP STARTTLS and SSH servers against the
+// NIST cryptographic algorithm transition schedule.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"starchamber/internal/report"
+	"starchamber/internal/sshprobe"
+	"starchamber/internal/starttls"
+	"starchamber/internal/tlsprobe"
+	"starchamber/policy"
+)
+
+const usage = `usage: starchamber <command> [flags] [target]
+
+Commands:
+  tls HOST[:PORT]    check a TLS server (default port 443)
+  smtp HOST[:PORT]   check an SMTP server's STARTTLS (default port 25)
+  ssh HOST[:PORT]    check an SSH server (default port 22)
+  policy             list what the policy permits, deprecates and forbids
+
+Flags:
+  -date YYYY-MM-DD   evaluate the policy as of this date (default: today)
+  -policy FILE       use this policy file instead of the built-in one
+  -json              print JSON
+  -v                 show every algorithm component and its notes
+  -timeout DURATION  per-connection timeout (default 10s)
+  -sni NAME          TLS server name to send (default: the target host)
+  -ehlo NAME         SMTP EHLO name (default: this machine's host name)
+  -color WHEN        color ratings from green (good) to red (bad):
+                     auto, always or never (default auto; NO_COLOR disables)
+
+Exit status: 0 nothing worse than permitted, 1 something deprecated,
+2 something forbidden, 3 error.
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(stderr, usage)
+		if len(args) == 0 {
+			return 3
+		}
+		return 0
+	}
+	cmd, rest := args[0], args[1:]
+
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+	dateFlag := fs.String("date", "", "")
+	policyFlag := fs.String("policy", "", "")
+	jsonFlag := fs.Bool("json", false, "")
+	verbose := fs.Bool("v", false, "")
+	timeout := fs.Duration("timeout", 10*time.Second, "")
+	sni := fs.String("sni", "", "")
+	ehlo := fs.String("ehlo", "", "")
+	colorFlag := fs.String("color", "auto", "")
+
+	// Allow flags before and after the target.
+	var positional []string
+	for {
+		if err := fs.Parse(rest); err != nil {
+			return 3
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		rest = fs.Args()[1:]
+	}
+
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "starchamber: %v\n", err)
+		return 3
+	}
+
+	pal, err := palette(*colorFlag, stdout)
+	if err != nil {
+		return fail(err)
+	}
+	pol, err := loadPolicy(*policyFlag)
+	if err != nil {
+		return fail(err)
+	}
+	on := time.Now()
+	if *dateFlag != "" {
+		if on, err = time.Parse(time.DateOnly, *dateFlag); err != nil {
+			return fail(fmt.Errorf("bad -date: %w", err))
+		}
+	}
+
+	if cmd == "policy" {
+		if len(positional) > 0 {
+			return fail(errors.New("policy takes no target"))
+		}
+		if err := report.PolicyList(stdout, pol, on, *jsonFlag, pal); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
+
+	ports := map[string]string{"tls": "443", "smtp": "25", "ssh": "22"}
+	port, ok := ports[cmd]
+	if !ok {
+		fmt.Fprintf(stderr, "starchamber: unknown command %q\n\n%s", cmd, usage)
+		return 3
+	}
+	if len(positional) != 1 {
+		return fail(fmt.Errorf("%s needs exactly one target", cmd))
+	}
+	host, addr := splitTarget(positional[0], port)
+
+	var rep *report.Report
+	switch cmd {
+	case "tls", "smtp":
+		dial := func() (net.Conn, error) { return net.DialTimeout("tcp", addr, *timeout) }
+		protocol := "TLS"
+		if cmd == "smtp" {
+			name := *ehlo
+			if name == "" {
+				name = ehloName()
+			}
+			dial = starttls.SMTP(addr, name, *timeout)
+			protocol = "SMTP STARTTLS"
+		}
+		serverName := host
+		if *sni != "" {
+			serverName = *sni
+		}
+		opt := tlsprobe.Options{
+			ServerName: serverName, Timeout: *timeout,
+			Groups: codes(pol.TLS.Groups), SigAlgs: codes(pol.TLS.SignatureSchemes),
+		}
+		if *verbose {
+			opt.Log = func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
+		}
+		res, err := tlsprobe.New(dial, opt).Run()
+		if err != nil {
+			return fail(err)
+		}
+		rep = report.New(pol, on, addr, protocol)
+		rep.TLS(res)
+		rep.Data = res
+	case "ssh":
+		res, err := sshprobe.Probe(addr, *timeout)
+		if err != nil {
+			return fail(err)
+		}
+		rep = report.New(pol, on, addr, "SSH")
+		rep.SSH(res)
+		rep.Data = res
+	}
+
+	if *jsonFlag {
+		if err := rep.WriteJSON(stdout); err != nil {
+			return fail(err)
+		}
+	} else {
+		rep.WriteText(stdout, *verbose, pal)
+	}
+	return rep.ExitCode()
+}
+
+// palette decides whether to color output: always, never, or (auto) when
+// writing to a terminal, NO_COLOR is unset and TERM is not "dumb".
+func palette(when string, out io.Writer) (report.Palette, error) {
+	switch when {
+	case "never":
+		return report.NoColor, nil
+	case "always":
+		enableVT(out)
+		return report.NewPalette(true), nil
+	case "auto":
+		f, ok := out.(*os.File)
+		if !ok || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+			return report.NoColor, nil
+		}
+		if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+			return report.NoColor, nil
+		}
+		return report.NewPalette(enableVT(out)), nil
+	}
+	return report.NoColor, fmt.Errorf("bad -color %q: use auto, always or never", when)
+}
+
+func loadPolicy(path string) (*policy.Policy, error) {
+	if path == "" {
+		return policy.Default()
+	}
+	return policy.LoadFile(path)
+}
+
+// splitTarget returns the host and host:port for a target with an optional port.
+func splitTarget(target, defaultPort string) (string, string) {
+	if host, port, err := net.SplitHostPort(target); err == nil {
+		return host, net.JoinHostPort(host, port)
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(target, "["), "]")
+	return host, net.JoinHostPort(host, defaultPort)
+}
+
+// codes returns a table's numeric codes in a stable order.
+func codes(t policy.Table) []uint16 {
+	var out []uint16
+	for _, name := range t.Names() {
+		if c := t[name].Code; c > 0 && c <= 0xFFFF {
+			out = append(out, uint16(c))
+		}
+	}
+	return out
+}
+
+func ehloName() string {
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "localhost"
+}

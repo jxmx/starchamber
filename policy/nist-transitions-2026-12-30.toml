@@ -1,0 +1,641 @@
+# NIST cryptographic algorithm transition policy for TLS, SMTP STARTTLS and SSH checks.
+#
+# Source: the NIST transition schedule published 2026-12-30, and nothing else.
+#   https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition
+#   https://csrc.nist.gov/projects/crypto-transitions/timelines
+#   Dates were taken from NIST's machine-readable catalog linked from the timelines page:
+#   https://csrc.nist.gov/csrc/media/Projects/crypto-transitions/data/crypto-status.json
+#   (dataset 0.1.0, schema 0.3.0). Per the news item, these statuses and dates supersede
+#   the transition guidance in SP 800-131A and NIST IR 8547.
+#
+# How to read this file
+#   [schedules]  Named status timelines. Each entry applies through its `until` date
+#                (inclusive); the last entry has no `until` and applies from then on.
+#   [primitives] Algorithms as NIST rates them, each pointing to one schedule. Statuses
+#                are for the PROTECTING use (initiating key establishment, signing,
+#                encrypting, MAC generation, applying a hash), because the server under
+#                test performs those operations. NIST's "legacy use" status applies only
+#                to verifying or decrypting old data, so it never appears here.
+#   [tls.*] [tls12.*] [tls13.*] [ssh.*] [x509.*]
+#                Protocol identifiers. Each one lists the primitives it uses in `uses`.
+#                An identifier's status is the WORST status among its primitives
+#                (order given in meta.severity).
+#
+#   basis = "nist"     The row comes directly from the NIST catalog (`nist` names it).
+#   basis = "derived"  NIST does not list this algorithm by name. The status is our
+#                      reading of a NIST row; `note` explains the reasoning. Review these.
+#   basis = "local"    A local policy decision that departs from, or adds to, the NIST
+#                      schedule. `note` says what was decided.
+#
+# Anything not listed here should be reported as "not_covered" by the scripts.
+# NSA CNSA 2.0 and SP 800-52 are not part of this file.
+#
+# Local policy decisions (basis = "local"):
+#   - ChaCha20-Poly1305, Camellia and ARIA are permitted in identifiers defined by a
+#     published standard (the TLS RFCs), plus SSH chacha20-poly1305@openssh.com.
+#   - TLS 1.0 and TLS 1.1 are always forbidden.
+
+[meta]
+policy_id = "nist-transitions-2026-12-30"
+nist_page_updated = 2026-12-30
+nist_dataset_version = "0.1.0"
+nist_dataset_sha256 = "fbe5b0f99e0afc65e5965b9a430cb20ff9899881eabc8b1f479bfec95f0b23a5"
+created = 2026-12-31
+
+# Ordered best to worst. An identifier takes the worst status among its primitives.
+severity = ["acceptable", "deprecated", "not_covered", "disallowed", "forbidden_by_policy", "not_approved"]
+
+# How each status maps to the three report categories.
+[meta.report_as]
+acceptable   = "permitted"
+deprecated   = "deprecated"
+disallowed   = "forbidden"
+forbidden_by_policy = "forbidden"
+not_approved = "forbidden"
+not_covered  = "unrated"
+
+[meta.status_definitions]
+acceptable   = "NIST: approved for the stated use."
+deprecated   = "NIST: may still be used, but the user accepts some security risk. Migrate."
+disallowed   = "NIST: no longer allowed for the stated use."
+forbidden_by_policy = "Forbidden by local policy, whatever the NIST status (see basis = \"local\")."
+not_approved = "Not a NIST-approved algorithm at all (e.g. MD5, RC4). Treated as forbidden."
+not_covered  = "Outside the NIST schedule (e.g. PSK or anonymous key exchange). Reported, not rated."
+
+# ---------------------------------------------------------------------------
+# Schedules
+# ---------------------------------------------------------------------------
+[schedules]
+acceptable   = [ { status = "acceptable" } ]
+disallowed   = [ { status = "disallowed" } ]
+not_approved = [ { status = "not_approved" } ]
+not_covered  = [ { status = "not_covered" } ]
+forbidden_by_policy = [ { status = "forbidden_by_policy" } ]
+
+# RSA >= 2048, FFDH safe-prime >= 2048, ECC on P-384/P-521, Ed448.
+quantum-vulnerable-2033 = [
+  { status = "acceptable", until = 2028-12-31 },
+  { status = "deprecated", until = 2032-12-31 },
+  { status = "disallowed" },
+]
+
+# Elliptic curves under 384 bits: P-224, P-256, K/B-233, K/B-283, Ed25519.
+ec-under-384-2028 = [
+  { status = "deprecated", until = 2027-12-31 },
+  { status = "disallowed" },
+]
+
+# K-409, K-571, B-409, B-571: deprecated now, disallowed 2033.
+ec-koblitz-binary-2033 = [
+  { status = "deprecated", until = 2032-12-31 },
+  { status = "disallowed" },
+]
+
+# SHA-1 (non-signature use), SHA-224 family, HMAC with those hashes.
+sha1-sha224-2031 = [
+  { status = "deprecated", until = 2030-12-31 },
+  { status = "disallowed" },
+]
+
+# ---------------------------------------------------------------------------
+# Primitives
+# ---------------------------------------------------------------------------
+
+# --- Key establishment (NIST use: ke-initiate) ---
+[primitives]
+ecdh-p192 = { schedule = "disallowed", basis = "nist", nist = "ecdh P-192" }
+ecdh-k163 = { schedule = "disallowed", basis = "nist", nist = "ecdh K-163" }
+ecdh-b163 = { schedule = "disallowed", basis = "nist", nist = "ecdh B-163" }
+ecdh-p224 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh P-224" }
+ecdh-p256 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh P-256" }
+ecdh-k233 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh K-233" }
+ecdh-b233 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh B-233" }
+ecdh-k283 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh K-283" }
+ecdh-b283 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdh B-283" }
+ecdh-p384 = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ecdh P-384" }
+ecdh-p521 = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ecdh P-521" }
+ecdh-k409 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh K-409" }
+ecdh-b409 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh B-409" }
+ecdh-k571 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh K-571" }
+ecdh-b571 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdh B-571" }
+ecdh-nonconforming = { schedule = "disallowed", basis = "nist", nist = "ecc-ka-nonconforming", note = "ECDH/ECMQV not conforming to SP 800-56A, e.g. on brainpool, secp256k1 or other non-NIST curves." }
+x25519 = { schedule = "disallowed", basis = "derived", nist = "ecc-ka-nonconforming", note = "NIST's catalog does not mention X25519. Curve25519 key agreement is not an SP 800-56A scheme, so it falls under 'ECDH not conforming to SP 800-56A': disallowed. Even if rated by strength (128-bit, like P-256) it would be disallowed from 2028-01-01." }
+x448 = { schedule = "disallowed", basis = "derived", nist = "ecc-ka-nonconforming", note = "NIST's catalog does not mention X448. Not an SP 800-56A scheme, so it falls under 'ECDH not conforming to SP 800-56A'." }
+
+ffdh-safe-prime = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ffdh safe-prime, p >= 2048", min_bits = 2048, below_min = "disallowed", note = "Safe-prime groups are the RFC 3526 MODP groups and the RFC 7919 ffdhe groups listed in SP 800-56A." }
+ffdh-under-2048 = { schedule = "disallowed", basis = "nist", nist = "ffdh p < 2048" }
+ffdh-fips186 = { schedule = "disallowed", basis = "nist", nist = "ffdh FIPS 186-type parameters", note = "E.g. RFC 5114 groups (IKEv2 22, 23, 24)." }
+ffdh-nonconforming = { schedule = "disallowed", basis = "nist", nist = "ffc-ka-nonconforming", note = "A prime that is not one of the listed safe-prime groups, e.g. a TLS 1.2 DHE server using its own dhparam file." }
+ffdh-gex = { schedule = "disallowed", basis = "derived", nist = "ffc-ka-nonconforming", note = "SSH group exchange: the server picks the prime (typically from /etc/ssh/moduli), and those primes are not the SP 800-56A listed groups. If a check captures the prime and it equals a listed RFC 3526 / RFC 7919 group of >= 2048 bits, rate it as ffdh-safe-prime instead." }
+
+rsa-oaep = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "rsa-oaep (KTS-OAEP), modulus >= 2048", min_bits = 2048, below_min = "disallowed" }
+rsa-oaep-under-2048 = { schedule = "disallowed", basis = "nist", nist = "rsa-oaep (KTS-OAEP), modulus < 2048" }
+rsa-kt-pkcs1v15 = { schedule = "disallowed", basis = "nist", nist = "rsa-ke-nonconforming", note = "RSAES-PKCS1-v1_5 key transport, as in the TLS 1.2 'RSA' key exchange. NIST names it the common case of RSA key establishment not conforming to SP 800-56B." }
+
+ml-kem-512  = { schedule = "acceptable", basis = "nist", nist = "ml-kem ML-KEM-512" }
+ml-kem-768  = { schedule = "acceptable", basis = "nist", nist = "ml-kem ML-KEM-768", note = "NIST's recommended default parameter set." }
+ml-kem-1024 = { schedule = "acceptable", basis = "nist", nist = "ml-kem ML-KEM-1024" }
+
+# Hybrids. NIST: a quantum-vulnerable scheme 'can still be one input to an approved
+# composite (hybrid) key-establishment technique, such as one that combines it with
+# ML-KEM, as long as another input comes from an approved key-establishment scheme.'
+hybrid-mlkem768-x25519 = { schedule = "acceptable", basis = "derived", nist = "ml-kem + hybrid note", note = "ML-KEM-768 is the approved input; X25519 is the additional input." }
+hybrid-mlkem768-p256 = { schedule = "acceptable", basis = "derived", nist = "ml-kem + hybrid note", note = "ML-KEM-768 is the approved input; stays acceptable after P-256 alone is disallowed on 2028-01-01." }
+hybrid-mlkem1024-p384 = { schedule = "acceptable", basis = "derived", nist = "ml-kem + hybrid note", note = "ML-KEM-1024 is the approved input." }
+hybrid-kyber-draft = { schedule = "not_approved", basis = "derived", note = "Pre-standard Kyber (e.g. X25519Kyber768Draft00) is not FIPS 203 ML-KEM, and X25519 is not approved, so no input is approved." }
+hybrid-sntrup761-x25519 = { schedule = "not_approved", basis = "derived", note = "Streamlined NTRU Prime is not NIST-approved and X25519 is not approved, so no input is approved." }
+
+# --- Digital signatures (NIST use: sign) ---
+ecdsa-p192 = { schedule = "disallowed", basis = "nist", nist = "ecdsa P-192, K-163, B-163" }
+ecdsa-p224 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdsa P-224" }
+ecdsa-p256 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdsa P-256" }
+ecdsa-p384 = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ecdsa P-384" }
+ecdsa-p521 = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "ecdsa P-521" }
+ecdsa-k-b-233-283 = { schedule = "ec-under-384-2028", basis = "nist", nist = "ecdsa K-233, B-233, K-283, B-283" }
+ecdsa-k-b-409-571 = { schedule = "ec-koblitz-binary-2033", basis = "nist", nist = "ecdsa K-409, K-571, B-409, B-571" }
+ecdsa-brainpool256 = { schedule = "ec-under-384-2028", basis = "derived", nist = "ecdsa conformance condition", note = "NIST: a curve in SP 800-186 or one meeting FIPS 140 IG Annex C.A 'takes the status for its security strength'. 128-bit strength, rated like P-256." }
+ecdsa-brainpool384 = { schedule = "quantum-vulnerable-2033", basis = "derived", nist = "ecdsa conformance condition", note = "192-bit strength, rated like P-384 under the same condition." }
+ecdsa-brainpool512 = { schedule = "quantum-vulnerable-2033", basis = "derived", nist = "ecdsa conformance condition", note = "256-bit strength, rated like P-521 under the same condition." }
+ed25519 = { schedule = "ec-under-384-2028", basis = "nist", nist = "eddsa edwards25519" }
+ed448 = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "eddsa edwards448" }
+rsa-pkcs1v15-sign = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "rsassa-pkcs1-v1_5, modulus >= 2048", min_bits = 2048, below_min = "disallowed" }
+rsa-pss-sign = { schedule = "quantum-vulnerable-2033", basis = "nist", nist = "rsassa-pss, modulus >= 2048", min_bits = 2048, below_min = "disallowed" }
+dsa-sign = { schedule = "disallowed", basis = "nist", nist = "dsa" }
+ml-dsa-44 = { schedule = "acceptable", basis = "nist", nist = "ml-dsa ML-DSA-44" }
+ml-dsa-65 = { schedule = "acceptable", basis = "nist", nist = "ml-dsa ML-DSA-65", note = "NIST's recommended default parameter set." }
+ml-dsa-87 = { schedule = "acceptable", basis = "nist", nist = "ml-dsa ML-DSA-87" }
+slh-dsa = { schedule = "acceptable", basis = "nist", nist = "slh-dsa, all 12 parameter sets" }
+
+# --- Hash functions ---
+sha1-sign = { schedule = "disallowed", basis = "nist", nist = "sha-1 sign" }
+sha1-apply = { schedule = "sha1-sha224-2031", basis = "nist", nist = "sha-1 apply (non-signature protection)", note = "E.g. SSH exchange hash and key derivation in *-sha1 key exchanges." }
+sha224 = { schedule = "sha1-sha224-2031", basis = "nist", nist = "sha-224 sign/apply" }
+sha256 = { schedule = "acceptable", basis = "nist", nist = "sha-256" }
+sha384 = { schedule = "acceptable", basis = "nist", nist = "sha-384" }
+sha512 = { schedule = "acceptable", basis = "nist", nist = "sha-512" }
+md5 = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+
+# --- MACs (NIST use: mac-generate) ---
+hmac-sha1 = { schedule = "sha1-sha224-2031", basis = "nist", nist = "hmac SHA-1, key strength >= 112", note = "TLS and SSH HMAC-SHA1 keys are 160 bits. Truncated (-96) tags use the same key." }
+hmac-sha256 = { schedule = "acceptable", basis = "nist", nist = "hmac SHA-256, key strength >= 128" }
+hmac-sha384 = { schedule = "acceptable", basis = "nist", nist = "hmac SHA-384, key strength >= 128" }
+hmac-sha512 = { schedule = "acceptable", basis = "nist", nist = "hmac SHA-512, key strength >= 128" }
+hmac-md5 = { schedule = "not_approved", basis = "derived", note = "MD5 is not in the NIST catalog." }
+hmac-ripemd160 = { schedule = "not_approved", basis = "derived", note = "RIPEMD-160 is not in the NIST catalog." }
+umac = { schedule = "not_approved", basis = "derived", note = "UMAC is not in the NIST catalog." }
+
+# --- Encryption (NIST use: encrypt) ---
+aes-gcm = { schedule = "acceptable", basis = "nist", nist = "aes + gcm", note = "Must meet FIPS 140 IG Annex C.H IV-uniqueness rules." }
+aes-ccm = { schedule = "acceptable", basis = "nist", nist = "aes + ccm" }
+aes-cbc = { schedule = "acceptable", basis = "nist", nist = "aes + cbc" }
+aes-ctr = { schedule = "acceptable", basis = "nist", nist = "aes + ctr" }
+tdea = { schedule = "disallowed", basis = "nist", nist = "tdea encrypt" }
+des = { schedule = "not_approved", basis = "derived", note = "Single DES is not in the NIST catalog." }
+chacha20-poly1305 = { schedule = "acceptable", basis = "local", note = "Not in the NIST catalog. Permitted by local policy in TLS 1.2 (RFC 7905), TLS 1.3 (RFC 8446 / RFC 9846) and SSH (chacha20-poly1305@openssh.com)." }
+rc4 = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+rc2 = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+idea = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+seed = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+camellia = { schedule = "acceptable", basis = "local", note = "Not in the NIST catalog. Permitted by local policy where a standard defines it: TLS (RFC 5932 CBC, RFC 6367 GCM)." }
+aria = { schedule = "acceptable", basis = "local", note = "Not in the NIST catalog. Permitted by local policy where a standard defines it: TLS (RFC 6209)." }
+blowfish = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+cast128 = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+twofish = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+null-cipher = { schedule = "not_approved", basis = "derived", note = "No encryption." }
+ascon-aead128 = { schedule = "acceptable", basis = "nist", nist = "ascon-aead128" }
+aegis = { schedule = "not_approved", basis = "derived", note = "Not in the NIST catalog." }
+sm4 = { schedule = "not_approved", basis = "derived", note = "SM4/SM3 are not in the NIST catalog." }
+stb-belt-bash = { schedule = "not_approved", basis = "derived", note = "Belarusian STB ciphers are not in the NIST catalog." }
+
+# TLS 1.3 derives keys with HKDF, which is HMAC over the cipher suite's hash.
+hmac-ascon-hash256 = { schedule = "disallowed", basis = "derived", nist = "hmac Ascon-Hash256", note = "NIST disallows HMAC with Ascon-Hash256. TLS 1.3 HKDF uses HMAC with the suite hash, so *_ASCONHASH256 suites are forbidden." }
+
+# --- Local policy ---
+tls10-tls11 = { schedule = "forbidden_by_policy", basis = "local", note = "TLS 1.0 and 1.1 are always forbidden." }
+
+# --- Outside the schedule ---
+unrated = { schedule = "not_covered", basis = "derived", note = "PSK, SRP, Kerberos and anonymous key exchange are not rated by the NIST schedule." }
+
+# ---------------------------------------------------------------------------
+# TLS (also used for SMTP STARTTLS)
+# ---------------------------------------------------------------------------
+
+[tls]
+# Signaling values that appear in cipher-suite lists but are not cipher suites.
+ignore = ["TLS_EMPTY_RENEGOTIATION_INFO_SCSV", "TLS_FALLBACK_SCSV"]
+
+# TLS 1.2 and 1.3 are evaluated by their negotiated components. TLS 1.0 and 1.1 are
+# forbidden by local policy.
+[tls.versions]
+"TLSv1.3" = { uses = [] }
+"TLSv1.2" = { uses = [] }
+"TLSv1.1" = { uses = ["tls10-tls11"] }
+"TLSv1.0" = { uses = ["tls10-tls11"] }
+"SSLv3"   = { uses = ["md5"], note = "Handshake and key derivation depend on MD5." }
+"SSLv2"   = { uses = ["md5"], note = "Key derivation depends on MD5." }
+
+# Named groups (TLS 1.3 key_share, TLS 1.2 ECDHE/DHE supported_groups). IANA codes.
+[tls.groups]
+sect163k1 = { code = 1, uses = ["ecdh-k163"] }
+sect163r1 = { code = 2, uses = ["ecdh-nonconforming"] }
+sect163r2 = { code = 3, uses = ["ecdh-b163"] }
+sect193r1 = { code = 4, uses = ["ecdh-nonconforming"] }
+sect193r2 = { code = 5, uses = ["ecdh-nonconforming"] }
+sect233k1 = { code = 6, uses = ["ecdh-k233"] }
+sect233r1 = { code = 7, uses = ["ecdh-b233"] }
+sect239k1 = { code = 8, uses = ["ecdh-nonconforming"] }
+sect283k1 = { code = 9, uses = ["ecdh-k283"] }
+sect283r1 = { code = 10, uses = ["ecdh-b283"] }
+sect409k1 = { code = 11, uses = ["ecdh-k409"] }
+sect409r1 = { code = 12, uses = ["ecdh-b409"] }
+sect571k1 = { code = 13, uses = ["ecdh-k571"] }
+sect571r1 = { code = 14, uses = ["ecdh-b571"] }
+secp160k1 = { code = 15, uses = ["ecdh-nonconforming"] }
+secp160r1 = { code = 16, uses = ["ecdh-nonconforming"] }
+secp160r2 = { code = 17, uses = ["ecdh-nonconforming"] }
+secp192k1 = { code = 18, uses = ["ecdh-nonconforming"] }
+secp192r1 = { code = 19, uses = ["ecdh-p192"] }
+secp224k1 = { code = 20, uses = ["ecdh-nonconforming"] }
+secp224r1 = { code = 21, uses = ["ecdh-p224"] }
+secp256k1 = { code = 22, uses = ["ecdh-nonconforming"] }
+secp256r1 = { code = 23, uses = ["ecdh-p256"] }
+secp384r1 = { code = 24, uses = ["ecdh-p384"] }
+secp521r1 = { code = 25, uses = ["ecdh-p521"] }
+brainpoolP256r1 = { code = 26, uses = ["ecdh-nonconforming"] }
+brainpoolP384r1 = { code = 27, uses = ["ecdh-nonconforming"] }
+brainpoolP512r1 = { code = 28, uses = ["ecdh-nonconforming"] }
+x25519 = { code = 29, uses = ["x25519"] }
+x448 = { code = 30, uses = ["x448"] }
+brainpoolP256r1tls13 = { code = 31, uses = ["ecdh-nonconforming"] }
+brainpoolP384r1tls13 = { code = 32, uses = ["ecdh-nonconforming"] }
+brainpoolP512r1tls13 = { code = 33, uses = ["ecdh-nonconforming"] }
+ffdhe2048 = { code = 256, uses = ["ffdh-safe-prime"], bits = 2048 }
+ffdhe3072 = { code = 257, uses = ["ffdh-safe-prime"], bits = 3072 }
+ffdhe4096 = { code = 258, uses = ["ffdh-safe-prime"], bits = 4096 }
+ffdhe6144 = { code = 259, uses = ["ffdh-safe-prime"], bits = 6144 }
+ffdhe8192 = { code = 260, uses = ["ffdh-safe-prime"], bits = 8192 }
+MLKEM512 = { code = 512, uses = ["ml-kem-512"] }
+MLKEM768 = { code = 513, uses = ["ml-kem-768"] }
+MLKEM1024 = { code = 514, uses = ["ml-kem-1024"] }
+SecP256r1MLKEM768 = { code = 4587, uses = ["hybrid-mlkem768-p256"] }
+X25519MLKEM768 = { code = 4588, uses = ["hybrid-mlkem768-x25519"] }
+SecP384r1MLKEM1024 = { code = 4589, uses = ["hybrid-mlkem1024-p384"] }
+X25519Kyber768Draft00 = { code = 25497, uses = ["hybrid-kyber-draft"] }
+SecP256r1Kyber768Draft00 = { code = 25498, uses = ["hybrid-kyber-draft"] }
+arbitrary_explicit_prime_curves = { code = 65281, uses = ["ecdh-nonconforming"] }
+arbitrary_explicit_char2_curves = { code = 65282, uses = ["ecdh-nonconforming"] }
+
+# TLS 1.2 DHE without a negotiated ffdhe group: the server sends its own prime.
+# A script should compare the prime with the RFC 7919 ffdhe and RFC 3526 MODP primes:
+#   listed group, >= 2048 bits  -> ffdh-safe-prime
+#   listed group, <  2048 bits  -> ffdh-under-2048
+#   anything else               -> ffdh-nonconforming
+[tls.dhe_params]
+listed_safe_prime = { uses = ["ffdh-safe-prime"] }
+listed_under_2048 = { uses = ["ffdh-under-2048"] }
+unlisted_prime = { uses = ["ffdh-nonconforming"] }
+
+# Signature schemes (TLS 1.3 CertificateVerify, TLS 1.2 ServerKeyExchange). IANA codes.
+# For RSA, the certificate's modulus is checked against primitives.*.min_bits.
+# In TLS 1.2 an ecdsa_* scheme names only the hash: the curve primitive is replaced
+# by the certificate's curve (x509.ecdsa_curves).
+[tls.signature_schemes]
+rsa_pkcs1_md5 = { code = 0x0101, uses = ["rsa-pkcs1v15-sign", "md5"] }
+dsa_md5 = { code = 0x0102, uses = ["dsa-sign", "md5"] }
+ecdsa_md5 = { code = 0x0103, uses = ["md5"] }
+rsa_pkcs1_sha1 = { code = 0x0201, uses = ["rsa-pkcs1v15-sign", "sha1-sign"] }
+dsa_sha1 = { code = 0x0202, uses = ["dsa-sign", "sha1-sign"] }
+ecdsa_sha1 = { code = 0x0203, uses = ["sha1-sign"] }
+rsa_sha224 = { code = 0x0301, uses = ["rsa-pkcs1v15-sign", "sha224"] }
+dsa_sha224 = { code = 0x0302, uses = ["dsa-sign", "sha224"] }
+ecdsa_sha224 = { code = 0x0303, uses = ["sha224"], certificate_curve = true }
+dsa_sha256 = { code = 0x0402, uses = ["dsa-sign", "sha256"] }
+dsa_sha384 = { code = 0x0502, uses = ["dsa-sign", "sha384"] }
+dsa_sha512 = { code = 0x0602, uses = ["dsa-sign", "sha512"] }
+rsa_pkcs1_sha256 = { code = 0x0401, uses = ["rsa-pkcs1v15-sign", "sha256"] }
+rsa_pkcs1_sha384 = { code = 0x0501, uses = ["rsa-pkcs1v15-sign", "sha384"] }
+rsa_pkcs1_sha512 = { code = 0x0601, uses = ["rsa-pkcs1v15-sign", "sha512"] }
+ecdsa_secp256r1_sha256 = { code = 0x0403, uses = ["ecdsa-p256", "sha256"] }
+ecdsa_secp384r1_sha384 = { code = 0x0503, uses = ["ecdsa-p384", "sha384"] }
+ecdsa_secp521r1_sha512 = { code = 0x0603, uses = ["ecdsa-p521", "sha512"] }
+rsa_pss_rsae_sha256 = { code = 0x0804, uses = ["rsa-pss-sign", "sha256"] }
+rsa_pss_rsae_sha384 = { code = 0x0805, uses = ["rsa-pss-sign", "sha384"] }
+rsa_pss_rsae_sha512 = { code = 0x0806, uses = ["rsa-pss-sign", "sha512"] }
+ed25519 = { code = 0x0807, uses = ["ed25519"] }
+ed448 = { code = 0x0808, uses = ["ed448"] }
+rsa_pss_pss_sha256 = { code = 0x0809, uses = ["rsa-pss-sign", "sha256"] }
+rsa_pss_pss_sha384 = { code = 0x080a, uses = ["rsa-pss-sign", "sha384"] }
+rsa_pss_pss_sha512 = { code = 0x080b, uses = ["rsa-pss-sign", "sha512"] }
+ecdsa_brainpoolP256r1tls13_sha256 = { code = 0x081a, uses = ["ecdsa-brainpool256", "sha256"] }
+ecdsa_brainpoolP384r1tls13_sha384 = { code = 0x081b, uses = ["ecdsa-brainpool384", "sha384"] }
+ecdsa_brainpoolP512r1tls13_sha512 = { code = 0x081c, uses = ["ecdsa-brainpool512", "sha512"] }
+mldsa44 = { code = 0x0904, uses = ["ml-dsa-44"] }
+mldsa65 = { code = 0x0905, uses = ["ml-dsa-65"] }
+mldsa87 = { code = 0x0906, uses = ["ml-dsa-87"] }
+slhdsa_sha2_128s = { code = 0x0911, uses = ["slh-dsa"] }
+slhdsa_sha2_128f = { code = 0x0912, uses = ["slh-dsa"] }
+slhdsa_sha2_192s = { code = 0x0913, uses = ["slh-dsa"] }
+slhdsa_sha2_192f = { code = 0x0914, uses = ["slh-dsa"] }
+slhdsa_sha2_256s = { code = 0x0915, uses = ["slh-dsa"] }
+slhdsa_sha2_256f = { code = 0x0916, uses = ["slh-dsa"] }
+slhdsa_shake_128s = { code = 0x0917, uses = ["slh-dsa"] }
+slhdsa_shake_128f = { code = 0x0918, uses = ["slh-dsa"] }
+slhdsa_shake_192s = { code = 0x0919, uses = ["slh-dsa"] }
+slhdsa_shake_192f = { code = 0x091a, uses = ["slh-dsa"] }
+slhdsa_shake_256s = { code = 0x091b, uses = ["slh-dsa"] }
+slhdsa_shake_256f = { code = 0x091c, uses = ["slh-dsa"] }
+
+# TLS 1.3 cipher suites. Key exchange and authentication are rated separately via
+# tls.groups and tls.signature_schemes.
+[tls13.cipher_suites]
+TLS_AES_128_GCM_SHA256 = { code = 0x1301, uses = ["aes-gcm", "sha256"] }
+TLS_AES_256_GCM_SHA384 = { code = 0x1302, uses = ["aes-gcm", "sha384"] }
+TLS_CHACHA20_POLY1305_SHA256 = { code = 0x1303, uses = ["chacha20-poly1305", "sha256"] }
+TLS_AES_128_CCM_SHA256 = { code = 0x1304, uses = ["aes-ccm", "sha256"] }
+TLS_AES_128_CCM_8_SHA256 = { code = 0x1305, uses = ["aes-ccm", "sha256"] }
+TLS_AEGIS_256_SHA512 = { code = 0x1306, uses = ["aegis", "sha512"] }
+TLS_AEGIS_128L_SHA256 = { code = 0x1307, uses = ["aegis", "sha256"] }
+TLS_ASCONAEAD128_ASCONHASH256 = { code = 0x006E, uses = ["ascon-aead128", "hmac-ascon-hash256"] }
+TLS_ASCONAEAD128_SHA256 = { code = 0x006F, uses = ["ascon-aead128", "sha256"] }
+TLS_AES_128_GCM_ASCONHASH256 = { code = 0x0070, uses = ["aes-gcm", "hmac-ascon-hash256"] }
+TLS_AES_128_CCM_ASCONHASH256 = { code = 0x0071, uses = ["aes-ccm", "hmac-ascon-hash256"] }
+TLS_BELT_CHE256_BELT_HASH = { code = 0x0072, uses = ["stb-belt-bash"] }
+TLS_BASH_PRG_AE2561_BASH256 = { code = 0x0073, uses = ["stb-belt-bash"] }
+TLS_SM4_GCM_SM3 = { code = 0x00C6, uses = ["sm4"] }
+TLS_SM4_CCM_SM3 = { code = 0x00C7, uses = ["sm4"] }
+TLS_SHA256_SHA256 = { code = 0xC0B4, uses = ["null-cipher", "hmac-sha256"], note = "Integrity only (RFC 9150)." }
+TLS_SHA384_SHA384 = { code = 0xC0B5, uses = ["null-cipher", "hmac-sha384"], note = "Integrity only (RFC 9150)." }
+
+# TLS 1.2 (and earlier) cipher suites are rated by splitting the IANA name:
+#   TLS_<key_exchange>_WITH_<cipher>[_<mac>]
+# 1. Split on "_WITH_". The left part, without "TLS_" (or "SSL_"), is the key exchange.
+# 2. On the right, match the LONGEST key of tls12.ciphers that is a prefix.
+# 3. The rest, without its leading "_", is the MAC key (empty for CCM suites).
+# Example: TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA -> ECDHE_RSA | AES_128_CBC | SHA
+# The suite's status is the worst of the three parts, plus the negotiated group,
+# signature scheme and certificate key where the key exchange says so.
+#
+# negotiated = "group"        rate the negotiated named group (tls.groups) or, for DHE
+#                             without one, the server's prime (tls.dhe_params)
+# negotiated = "cert_curve"   static ECDH: rate the certificate's curve as ECDH
+# auth = "signature"          also rate the ServerKeyExchange signature scheme and the
+#                             certificate key (tls.signature_schemes, x509.*)
+[tls12.key_exchange]
+RSA = { uses = ["rsa-kt-pkcs1v15"] }
+RSA_EXPORT = { uses = ["rsa-kt-pkcs1v15"] }
+RSA_EXPORT1024 = { uses = ["rsa-kt-pkcs1v15"] }
+DHE_RSA = { uses = [], negotiated = "group", auth = "signature" }
+DHE_DSS = { uses = ["dsa-sign"], negotiated = "group", auth = "signature" }
+DHE_RSA_EXPORT = { uses = ["ffdh-under-2048"] }
+DHE_DSS_EXPORT = { uses = ["ffdh-under-2048", "dsa-sign"] }
+ECDHE_RSA = { uses = [], negotiated = "group", auth = "signature" }
+ECDHE_ECDSA = { uses = [], negotiated = "group", auth = "signature" }
+DH_RSA = { uses = ["ffdh-fips186"], note = "Static DH from a certificate uses X9.42 / FIPS 186-type parameters." }
+DH_DSS = { uses = ["ffdh-fips186", "dsa-sign"] }
+DH_RSA_EXPORT = { uses = ["ffdh-under-2048"] }
+DH_DSS_EXPORT = { uses = ["ffdh-under-2048", "dsa-sign"] }
+ECDH_RSA = { uses = [], negotiated = "cert_curve" }
+ECDH_ECDSA = { uses = [], negotiated = "cert_curve" }
+DH_anon = { uses = ["unrated"], note = "Unauthenticated." }
+DH_anon_EXPORT = { uses = ["ffdh-under-2048"] }
+ECDH_anon = { uses = ["unrated"], note = "Unauthenticated." }
+PSK = { uses = ["unrated"] }
+DHE_PSK = { uses = ["unrated"], negotiated = "group" }
+ECDHE_PSK = { uses = ["unrated"], negotiated = "group" }
+RSA_PSK = { uses = ["rsa-kt-pkcs1v15"], note = "RSA_PSK encrypts the premaster secret with RSAES-PKCS1-v1_5." }
+SRP_SHA = { uses = ["unrated", "sha1-apply"] }
+SRP_SHA_RSA = { uses = ["unrated", "sha1-apply"] }
+SRP_SHA_DSS = { uses = ["unrated", "sha1-apply", "dsa-sign"] }
+KRB5 = { uses = ["unrated"] }
+KRB5_EXPORT = { uses = ["unrated"] }
+NULL = { uses = ["null-cipher"] }
+
+[tls12.ciphers]
+NULL = { uses = ["null-cipher"] }
+AES_128_GCM = { uses = ["aes-gcm"] }
+AES_256_GCM = { uses = ["aes-gcm"] }
+AES_128_CCM = { uses = ["aes-ccm"] }
+AES_256_CCM = { uses = ["aes-ccm"] }
+AES_128_CCM_8 = { uses = ["aes-ccm"] }
+AES_256_CCM_8 = { uses = ["aes-ccm"] }
+AES_128_CBC = { uses = ["aes-cbc"] }
+AES_256_CBC = { uses = ["aes-cbc"] }
+3DES_EDE_CBC = { uses = ["tdea"] }
+DES_CBC = { uses = ["des"] }
+DES_CBC_40 = { uses = ["des"] }
+DES40_CBC = { uses = ["des"] }
+RC4_128 = { uses = ["rc4"] }
+RC4_40 = { uses = ["rc4"] }
+RC2_CBC_40 = { uses = ["rc2"] }
+RC2_CBC_56 = { uses = ["rc2"] }
+IDEA_CBC = { uses = ["idea"] }
+SEED_CBC = { uses = ["seed"] }
+CAMELLIA_128_CBC = { uses = ["camellia"] }
+CAMELLIA_256_CBC = { uses = ["camellia"] }
+CAMELLIA_128_GCM = { uses = ["camellia"] }
+CAMELLIA_256_GCM = { uses = ["camellia"] }
+ARIA_128_CBC = { uses = ["aria"] }
+ARIA_256_CBC = { uses = ["aria"] }
+ARIA_128_GCM = { uses = ["aria"] }
+ARIA_256_GCM = { uses = ["aria"] }
+CHACHA20_POLY1305 = { uses = ["chacha20-poly1305"] }
+
+# For AEAD ciphers (GCM, CCM, ChaCha20-Poly1305) the suffix names the PRF hash, not an
+# HMAC. Both readings rate the same, so one table covers both.
+[tls12.macs]
+"" = { uses = ["sha256"], note = "CCM suites without a suffix use the SHA-256 PRF." }
+NULL = { uses = ["unrated"], note = "No message integrity." }
+MD5 = { uses = ["hmac-md5"] }
+SHA = { uses = ["hmac-sha1"] }
+SHA256 = { uses = ["hmac-sha256"] }
+SHA384 = { uses = ["hmac-sha384"] }
+
+# ---------------------------------------------------------------------------
+# X.509 certificate keys and signatures (server certificates in TLS and STARTTLS)
+# ---------------------------------------------------------------------------
+# Certificate public keys other than ECDSA (which uses x509.ecdsa_curves). The server
+# signs with this key during the handshake. For RSA, check the modulus too.
+[x509.public_keys]
+RSA = { uses = ["rsa-pss-sign"], note = "RSASSA-PSS and PKCS#1 v1.5 share one schedule and the 2048-bit minimum." }
+DSA = { uses = ["dsa-sign"] }
+Ed25519 = { uses = ["ed25519"] }
+Ed448 = { uses = ["ed448"] }
+"ML-DSA-44" = { uses = ["ml-dsa-44"] }
+"ML-DSA-65" = { uses = ["ml-dsa-65"] }
+"ML-DSA-87" = { uses = ["ml-dsa-87"] }
+"SLH-DSA" = { uses = ["slh-dsa"] }
+
+[x509.ecdsa_curves]
+"P-192" = { uses = ["ecdsa-p192"] }
+"P-224" = { uses = ["ecdsa-p224"] }
+"P-256" = { uses = ["ecdsa-p256"] }
+"P-384" = { uses = ["ecdsa-p384"] }
+"P-521" = { uses = ["ecdsa-p521"] }
+"K-163" = { uses = ["ecdsa-p192"] }
+"B-163" = { uses = ["ecdsa-p192"] }
+"K-233" = { uses = ["ecdsa-k-b-233-283"] }
+"B-233" = { uses = ["ecdsa-k-b-233-283"] }
+"K-283" = { uses = ["ecdsa-k-b-233-283"] }
+"B-283" = { uses = ["ecdsa-k-b-233-283"] }
+"K-409" = { uses = ["ecdsa-k-b-409-571"] }
+"B-409" = { uses = ["ecdsa-k-b-409-571"] }
+"K-571" = { uses = ["ecdsa-k-b-409-571"] }
+"B-571" = { uses = ["ecdsa-k-b-409-571"] }
+brainpoolP256r1 = { uses = ["ecdsa-brainpool256"] }
+brainpoolP384r1 = { uses = ["ecdsa-brainpool384"] }
+brainpoolP512r1 = { uses = ["ecdsa-brainpool512"] }
+
+# Static ECDH (TLS 1.2 ECDH_RSA / ECDH_ECDSA) on the certificate's curve.
+[x509.ecdh_curves]
+"P-192" = { uses = ["ecdh-p192"] }
+"P-224" = { uses = ["ecdh-p224"] }
+"P-256" = { uses = ["ecdh-p256"] }
+"P-384" = { uses = ["ecdh-p384"] }
+"P-521" = { uses = ["ecdh-p521"] }
+"K-163" = { uses = ["ecdh-k163"] }
+"B-163" = { uses = ["ecdh-b163"] }
+"K-233" = { uses = ["ecdh-k233"] }
+"B-233" = { uses = ["ecdh-b233"] }
+"K-283" = { uses = ["ecdh-k283"] }
+"B-283" = { uses = ["ecdh-b283"] }
+"K-409" = { uses = ["ecdh-k409"] }
+"B-409" = { uses = ["ecdh-b409"] }
+"K-571" = { uses = ["ecdh-k571"] }
+"B-571" = { uses = ["ecdh-b571"] }
+
+# Certificate signature algorithms, keyed by the OpenSSL display name. These rate how the
+# CA signs the certificates it issues today; the server itself does not make these signatures.
+# The issuer's key (from the chain the server sends) supplies the RSA size, and for
+# certificate_curve entries its curve is rated with x509.ecdsa_curves.
+[x509.signature_algorithms]
+md5WithRSAEncryption = { uses = ["rsa-pkcs1v15-sign", "md5"] }
+sha1WithRSAEncryption = { uses = ["rsa-pkcs1v15-sign", "sha1-sign"] }
+sha224WithRSAEncryption = { uses = ["rsa-pkcs1v15-sign", "sha224"] }
+sha256WithRSAEncryption = { uses = ["rsa-pkcs1v15-sign", "sha256"] }
+sha384WithRSAEncryption = { uses = ["rsa-pkcs1v15-sign", "sha384"] }
+sha512WithRSAEncryption = { uses = ["rsa-pkcs1v15-sign", "sha512"] }
+rsassaPss = { uses = ["rsa-pss-sign"], note = "Also rate the hash in the PSS parameters." }
+"ecdsa-with-SHA1" = { uses = ["sha1-sign"] }
+"ecdsa-with-SHA224" = { uses = ["sha224"], certificate_curve = true }
+"ecdsa-with-SHA256" = { uses = ["sha256"], certificate_curve = true }
+"ecdsa-with-SHA384" = { uses = ["sha384"], certificate_curve = true }
+"ecdsa-with-SHA512" = { uses = ["sha512"], certificate_curve = true }
+dsaWithSHA1 = { uses = ["dsa-sign", "sha1-sign"] }
+dsa_with_SHA256 = { uses = ["dsa-sign", "sha256"] }
+ED25519 = { uses = ["ed25519"] }
+ED448 = { uses = ["ed448"] }
+"ML-DSA-44" = { uses = ["ml-dsa-44"] }
+"ML-DSA-65" = { uses = ["ml-dsa-65"] }
+"ML-DSA-87" = { uses = ["ml-dsa-87"] }
+"SLH-DSA" = { uses = ["slh-dsa"] }
+
+# ---------------------------------------------------------------------------
+# SSH
+# ---------------------------------------------------------------------------
+
+# Names that appear in algorithm lists but are protocol signals, not algorithms.
+[ssh]
+ignore = [
+  "ext-info-c",
+  "ext-info-s",
+  "kex-strict-c-v00@openssh.com",
+  "kex-strict-s-v00@openssh.com",
+]
+
+# Key exchange. The hash is the exchange hash and key-derivation hash ("apply" use).
+[ssh.kex]
+"mlkem768x25519-sha256" = { uses = ["hybrid-mlkem768-x25519", "sha256"] }
+"mlkem768nistp256-sha256" = { uses = ["hybrid-mlkem768-p256", "sha256"] }
+"mlkem1024nistp384-sha384" = { uses = ["hybrid-mlkem1024-p384", "sha384"] }
+"sntrup761x25519-sha512" = { uses = ["hybrid-sntrup761-x25519", "sha512"] }
+"sntrup761x25519-sha512@openssh.com" = { uses = ["hybrid-sntrup761-x25519", "sha512"] }
+"curve25519-sha256" = { uses = ["x25519", "sha256"] }
+"curve25519-sha256@libssh.org" = { uses = ["x25519", "sha256"] }
+"curve448-sha512" = { uses = ["x448", "sha512"] }
+"ecdh-sha2-nistp256" = { uses = ["ecdh-p256", "sha256"] }
+"ecdh-sha2-nistp384" = { uses = ["ecdh-p384", "sha384"] }
+"ecdh-sha2-nistp521" = { uses = ["ecdh-p521", "sha512"] }
+"diffie-hellman-group1-sha1" = { uses = ["ffdh-under-2048", "sha1-apply"], bits = 1024 }
+"diffie-hellman-group14-sha1" = { uses = ["ffdh-safe-prime", "sha1-apply"], bits = 2048 }
+"diffie-hellman-group14-sha256" = { uses = ["ffdh-safe-prime", "sha256"], bits = 2048 }
+"diffie-hellman-group15-sha512" = { uses = ["ffdh-safe-prime", "sha512"], bits = 3072 }
+"diffie-hellman-group16-sha512" = { uses = ["ffdh-safe-prime", "sha512"], bits = 4096 }
+"diffie-hellman-group17-sha512" = { uses = ["ffdh-safe-prime", "sha512"], bits = 6144 }
+"diffie-hellman-group18-sha512" = { uses = ["ffdh-safe-prime", "sha512"], bits = 8192 }
+"diffie-hellman-group-exchange-sha1" = { uses = ["ffdh-gex", "sha1-apply"], negotiated = "dh_gex_prime" }
+"diffie-hellman-group-exchange-sha256" = { uses = ["ffdh-gex", "sha256"], negotiated = "dh_gex_prime" }
+"rsa1024-sha1" = { uses = ["rsa-oaep-under-2048", "sha1-apply"], bits = 1024 }
+"rsa2048-sha256" = { uses = ["rsa-oaep", "sha256"], bits = 2048 }
+
+# Host key / signature algorithms. For RSA, also check the host key modulus.
+[ssh.host_key]
+"ssh-ed25519" = { uses = ["ed25519"] }
+"ssh-ed25519-cert-v01@openssh.com" = { uses = ["ed25519"] }
+"sk-ssh-ed25519@openssh.com" = { uses = ["ed25519"] }
+"sk-ssh-ed25519-cert-v01@openssh.com" = { uses = ["ed25519"] }
+"ssh-ed448" = { uses = ["ed448"] }
+"ecdsa-sha2-nistp256" = { uses = ["ecdsa-p256", "sha256"] }
+"ecdsa-sha2-nistp256-cert-v01@openssh.com" = { uses = ["ecdsa-p256", "sha256"] }
+"sk-ecdsa-sha2-nistp256@openssh.com" = { uses = ["ecdsa-p256", "sha256"] }
+"sk-ecdsa-sha2-nistp256-cert-v01@openssh.com" = { uses = ["ecdsa-p256", "sha256"] }
+"ecdsa-sha2-nistp384" = { uses = ["ecdsa-p384", "sha384"] }
+"ecdsa-sha2-nistp384-cert-v01@openssh.com" = { uses = ["ecdsa-p384", "sha384"] }
+"ecdsa-sha2-nistp521" = { uses = ["ecdsa-p521", "sha512"] }
+"ecdsa-sha2-nistp521-cert-v01@openssh.com" = { uses = ["ecdsa-p521", "sha512"] }
+"rsa-sha2-256" = { uses = ["rsa-pkcs1v15-sign", "sha256"] }
+"rsa-sha2-256-cert-v01@openssh.com" = { uses = ["rsa-pkcs1v15-sign", "sha256"] }
+"rsa-sha2-512" = { uses = ["rsa-pkcs1v15-sign", "sha512"] }
+"rsa-sha2-512-cert-v01@openssh.com" = { uses = ["rsa-pkcs1v15-sign", "sha512"] }
+"ssh-rsa" = { uses = ["rsa-pkcs1v15-sign", "sha1-sign"] }
+"ssh-rsa-cert-v01@openssh.com" = { uses = ["rsa-pkcs1v15-sign", "sha1-sign"] }
+"ssh-dss" = { uses = ["dsa-sign", "sha1-sign"] }
+"ssh-dss-cert-v01@openssh.com" = { uses = ["dsa-sign", "sha1-sign"] }
+
+[ssh.ciphers]
+"aes128-ctr" = { uses = ["aes-ctr"] }
+"aes192-ctr" = { uses = ["aes-ctr"] }
+"aes256-ctr" = { uses = ["aes-ctr"] }
+"aes128-gcm@openssh.com" = { uses = ["aes-gcm"] }
+"aes256-gcm@openssh.com" = { uses = ["aes-gcm"] }
+"AEAD_AES_128_GCM" = { uses = ["aes-gcm"] }
+"AEAD_AES_256_GCM" = { uses = ["aes-gcm"] }
+"aes128-cbc" = { uses = ["aes-cbc"] }
+"aes192-cbc" = { uses = ["aes-cbc"] }
+"aes256-cbc" = { uses = ["aes-cbc"] }
+"rijndael-cbc@lysator.liu.se" = { uses = ["aes-cbc"] }
+"3des-cbc" = { uses = ["tdea"] }
+"3des-ctr" = { uses = ["tdea"] }
+"chacha20-poly1305@openssh.com" = { uses = ["chacha20-poly1305"], note = "OpenSSH vendor extension; permitted by local policy." }
+"arcfour" = { uses = ["rc4"] }
+"arcfour128" = { uses = ["rc4"] }
+"arcfour256" = { uses = ["rc4"] }
+"blowfish-cbc" = { uses = ["blowfish"] }
+"cast128-cbc" = { uses = ["cast128"] }
+"twofish-cbc" = { uses = ["twofish"] }
+"twofish128-cbc" = { uses = ["twofish"] }
+"twofish256-cbc" = { uses = ["twofish"] }
+"des-cbc" = { uses = ["des"] }
+"none" = { uses = ["null-cipher"] }
+
+# MACs. Not used with AEAD ciphers (the *-gcm and chacha20-poly1305 names).
+[ssh.macs]
+"hmac-sha2-256" = { uses = ["hmac-sha256"] }
+"hmac-sha2-512" = { uses = ["hmac-sha512"] }
+"hmac-sha2-256-etm@openssh.com" = { uses = ["hmac-sha256"] }
+"hmac-sha2-512-etm@openssh.com" = { uses = ["hmac-sha512"] }
+"hmac-sha1" = { uses = ["hmac-sha1"] }
+"hmac-sha1-96" = { uses = ["hmac-sha1"] }
+"hmac-sha1-etm@openssh.com" = { uses = ["hmac-sha1"] }
+"hmac-sha1-96-etm@openssh.com" = { uses = ["hmac-sha1"] }
+"hmac-md5" = { uses = ["hmac-md5"] }
+"hmac-md5-96" = { uses = ["hmac-md5"] }
+"hmac-md5-etm@openssh.com" = { uses = ["hmac-md5"] }
+"hmac-md5-96-etm@openssh.com" = { uses = ["hmac-md5"] }
+"hmac-ripemd160" = { uses = ["hmac-ripemd160"] }
+"hmac-ripemd160@openssh.com" = { uses = ["hmac-ripemd160"] }
+"hmac-ripemd160-etm@openssh.com" = { uses = ["hmac-ripemd160"] }
+"umac-64@openssh.com" = { uses = ["umac"] }
+"umac-128@openssh.com" = { uses = ["umac"] }
+"umac-64-etm@openssh.com" = { uses = ["umac"] }
+"umac-128-etm@openssh.com" = { uses = ["umac"] }
+"none" = { uses = ["null-cipher"] }
