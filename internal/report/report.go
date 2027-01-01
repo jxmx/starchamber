@@ -38,6 +38,7 @@ type Report struct {
 	Protocol string    `json:"protocol"`
 	Date     string    `json:"evaluated_for"`
 	Policy   string    `json:"policy"`
+	Version  string    `json:"starchamber_version,omitempty"`
 	Status   string    `json:"status"`
 	Category string    `json:"category"`
 	Findings []Finding `json:"findings"`
@@ -52,11 +53,11 @@ type Report struct {
 	on  time.Time
 }
 
-// New starts a report.
-func New(pol *policy.Policy, on time.Time, target, protocol string) *Report {
+// New starts a report. version is the program's version, recorded in JSON.
+func New(pol *policy.Policy, on time.Time, target, protocol, version string) *Report {
 	return &Report{
 		Target: target, Protocol: protocol, Date: on.Format(time.DateOnly),
-		Policy: pol.Meta.PolicyID, Status: policy.Acceptable,
+		Policy: pol.Meta.PolicyID, Version: version, Status: policy.Acceptable,
 		Category: pol.Category(policy.Acceptable), pol: pol, on: on,
 	}
 }
@@ -126,7 +127,11 @@ func (r *Report) WriteJSON(w io.Writer) error {
 
 // WriteText writes a human-readable report. verbose adds every component.
 func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
-	fmt.Fprintf(w, "%s %s\npolicy %s, evaluated for %s\n", r.Protocol, r.Target, r.Policy, r.Date)
+	fmt.Fprintf(w, "%s %s\npolicy %s, evaluated for %s", r.Protocol, r.Target, r.Policy, r.Date)
+	if r.Version != "" {
+		fmt.Fprintf(w, ", starchamber %s", r.Version)
+	}
+	fmt.Fprintln(w)
 	section := ""
 	counts := map[string]int{}
 	worst := -1.0

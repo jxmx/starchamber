@@ -41,7 +41,7 @@ func TestSSHRating(t *testing.T) {
 	}
 	for i, c := range cases {
 		res.GEXPrimes = c.primes
-		r := New(pol, on, "x", "SSH")
+		r := New(pol, on, "x", "SSH", "test")
 		r.SSH(res)
 		f := find(r, "Key exchange", "diffie-hellman-group-exchange-sha256")
 		if f == nil || f.Category != c.want {

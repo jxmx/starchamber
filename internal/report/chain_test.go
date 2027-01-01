@@ -81,7 +81,7 @@ func TestCertificateChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := New(pol, on, "x", "TLS")
+		r := New(pol, on, "x", "TLS", "test")
 		r.TLS(res)
 		for name, cat := range names {
 			if f := find(r, "Certificates", name); f == nil || f.Category != cat {
@@ -105,7 +105,7 @@ func TestCertificateChain(t *testing.T) {
 	leafKey, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	leaf2 := mint(t, "leaf2", leafKey, x509.ECDSAWithSHA384, inter2)
 	pol, _ := policy.Profile("cnsa2")
-	r := New(pol, on, "x", "TLS")
+	r := New(pol, on, "x", "TLS", "test")
 	r.TLS(&tlsprobe.Results{Versions: []uint16{0x0304}, CertChains: [][][]byte{{leaf2.der, inter2.der}}})
 	if f := find(r, "Certificates", "leaf signature ecdsa-with-SHA384"); f == nil || f.Category != "forbidden" {
 		t.Errorf("P-256 issuer under CNSA = %+v", f)
@@ -122,7 +122,7 @@ func TestCertificateChainFetch(t *testing.T) {
 	res := &tlsprobe.Results{Versions: []uint16{0x0304}, CertChains: [][][]byte{{leaf.der, inter.der}}}
 
 	// Without fetching, the chain stops at the intermediate and says so.
-	r := New(pol, on, "x", "TLS")
+	r := New(pol, on, "x", "TLS", "test")
 	r.TLS(res)
 	if find(r, "Certificates", "root key ECDSA P-384") != nil {
 		t.Error("root rated without fetching")
@@ -131,7 +131,7 @@ func TestCertificateChainFetch(t *testing.T) {
 		t.Errorf("notes = %q", r.Notes)
 	}
 
-	r = New(pol, on, "x", "TLS")
+	r = New(pol, on, "x", "TLS", "test")
 	r.FetchIssuers = func(url string) ([][]byte, error) {
 		if url == "http://ca.test/root.crt" {
 			return [][]byte{root.der}, nil

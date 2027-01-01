@@ -28,6 +28,7 @@ Commands:
   smtp HOST[:PORT]   check an SMTP server's STARTTLS (default port 25)
   ssh HOST[:PORT]    check an SSH server (default port 22)
   policy             list what the policy permits, deprecates and forbids
+  version            print the version and the built-in policies
 
 Flags:
   -date YYYY-MM-DD   evaluate the policy as of this date (default: today)
@@ -44,6 +45,7 @@ Flags:
   -ehlo NAME         SMTP EHLO name (default: this machine's host name)
   -color WHEN        color ratings from green (good) to red (bad):
                      auto, always or never (default auto; NO_COLOR disables)
+  -version           print the version and exit
 
 Exit status: 0 nothing worse than permitted, 1 something deprecated,
 2 something forbidden, 3 error.
@@ -53,7 +55,26 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// version is the release number, set at build time with
+// -ldflags "-X main.version=v1". Releases are v1, v2, v3...
+var version = "dev"
+
+func printVersion(w io.Writer) int {
+	fmt.Fprintf(w, "starchamber %s\n", version)
+	for _, name := range policy.ProfileNames() {
+		id := "(does not load)"
+		if p, err := policy.Profile(name); err == nil {
+			id = p.Meta.PolicyID
+		}
+		fmt.Fprintf(w, "  profile %-6s %s\n", name, id)
+	}
+	return 0
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "-version" || args[0] == "--version") {
+		return printVersion(stdout)
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(stderr, usage)
 		if len(args) == 0 {
@@ -76,6 +97,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	sni := fs.String("sni", "", "")
 	ehlo := fs.String("ehlo", "", "")
 	colorFlag := fs.String("color", "auto", "")
+	versionFlag := fs.Bool("version", false, "")
 
 	// Allow flags before and after the target.
 	var positional []string
@@ -88,6 +110,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		positional = append(positional, fs.Arg(0))
 		rest = fs.Args()[1:]
+	}
+
+	if *versionFlag {
+		return printVersion(stdout)
 	}
 
 	fail := func(err error) int {
@@ -170,7 +196,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		rep = report.New(pol, on, addr, protocol)
+		rep = report.New(pol, on, addr, protocol, version)
 		if *fetchIssuers {
 			rep.FetchIssuers = chain.HTTPFetcher(*timeout)
 		}
@@ -181,7 +207,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		rep = report.New(pol, on, addr, "SSH")
+		rep = report.New(pol, on, addr, "SSH", version)
 		rep.SSH(res)
 		rep.Data = res
 	}

@@ -23,6 +23,18 @@ make test
 
 Requires Go 1.24 or newer to build. Nothing is needed to run it.
 
+## Releases
+
+Prebuilt binaries for every platform, with a `SHA256SUMS` file, are on the
+GitHub Releases page. Versions are whole numbers that only go up: `v1`, `v2`,
+`v3`, and so on. Pushing a tag such as `v2` builds and publishes a release
+([.github/workflows/release.yml](.github/workflows/release.yml)). The workflow
+rejects any tag that is not higher than every earlier version.
+
+`starchamber version` (or `-version`) prints the version and the built-in
+policies. Reports print the version too, and JSON reports include it as
+`starchamber_version`.
+
 ## Use
 
 ```sh
@@ -45,6 +57,7 @@ starchamber tls -profile cnsa2 -fetch-issuers example.com
 | `-sni NAME` | TLS server name to send (default: the target host). |
 | `-ehlo NAME` | SMTP EHLO name (default: this machine's host name). |
 | `-color WHEN` | `auto` (default), `always` or `never`. `NO_COLOR` turns it off. |
+| `-version` | Print the version and the built-in policies, then exit. |
 
 Exit status: `0` if nothing is worse than permitted, `1` if anything is
 deprecated, `2` if anything is forbidden, `3` on error.
