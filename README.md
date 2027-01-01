@@ -34,10 +34,25 @@ Requires Go 1.24 or newer to build. Nothing is needed to run it.
 ## Releases
 
 Prebuilt binaries for every platform, with a `SHA256SUMS` file, are on the
-GitHub Releases page. Versions are whole numbers that only go up: `v1`, `v2`,
-`v3`, and so on. Pushing a tag such as `v2` builds and publishes a release
-([.github/workflows/release.yml](.github/workflows/release.yml)). The workflow
-rejects any tag that is not higher than every earlier version.
+GitHub Releases page, named `starchamber-VERSION-OS-ARCH` (for example
+`starchamber-v3-linux-amd64`). Versions are whole numbers that only go up:
+`v1`, `v2`, `v3`, and so on.
+
+```sh
+make release              # tag and publish the next version
+make release VERSION=v7   # or a given version, higher than every earlier one
+make collect VERSION=v3   # download a release's builds into dist/v3
+```
+
+`make release` ([scripts/release.sh](scripts/release.sh)) runs the tests,
+tags `HEAD` on `main`, pushes `main` and the tag, waits for the release
+workflow, then downloads the builds into `dist/vN` and checks them against
+`SHA256SUMS`. It needs an authenticated `gh`.
+
+Pushing the tag is what publishes: the workflow
+([.github/workflows/release.yml](.github/workflows/release.yml)) rejects any
+tag that is not higher than every earlier version, builds every platform, and
+creates the release. Its notes list the commits since the previous version.
 
 `starchamber version` (or `-version`) prints the version and the built-in
 policies. Reports print the version too, and JSON reports include it as
