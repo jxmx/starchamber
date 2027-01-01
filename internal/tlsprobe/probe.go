@@ -5,6 +5,7 @@ package tlsprobe
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -24,6 +25,7 @@ type Options struct {
 	Timeout    time.Duration
 	Groups     []uint16 // all TLS named groups to test
 	SigAlgs    []uint16 // all signature schemes to test
+	ALPN       []string // QUIC only: application protocols to offer (default h3)
 	Log        func(format string, args ...any)
 }
 
@@ -44,9 +46,10 @@ type Results struct {
 
 // Prober runs the probes against one server.
 type Prober struct {
-	dial Dialer
-	opt  Options
-	res  *Results
+	dial     Dialer
+	quicAddr string // set for a QUIC server; dial is then unused
+	opt      Options
+	res      *Results
 }
 
 // New returns a Prober.
@@ -60,6 +63,17 @@ func New(dial Dialer, opt Options) *Prober {
 	return &Prober{dial: dial, opt: opt, res: &Results{}}
 }
 
+// NewQUIC returns a Prober for a QUIC server at host:port, such as an HTTP/3
+// server. QUIC always uses TLS 1.3, so only TLS 1.3 is probed.
+func NewQUIC(addr string, opt Options) *Prober {
+	if len(opt.ALPN) == 0 {
+		opt.ALPN = []string{"h3"}
+	}
+	p := New(nil, opt)
+	p.quicAddr = addr
+	return p
+}
+
 func (p *Prober) note(format string, args ...any) {
 	p.res.Notes = append(p.res.Notes, fmt.Sprintf(format, args...))
 }
@@ -68,6 +82,14 @@ func (p *Prober) note(format string, args ...any) {
 // reached at all; a rejected hello is a response without a ServerHello.
 func (p *Prober) send(h *clientHello) (*response, error) {
 	p.res.Probes++
+	if p.quicAddr != "" {
+		resp, _, err := p.quicExchange(h, nil, 0)
+		if errors.Is(err, errNoQUICResponse) {
+			p.opt.Log("probe: %v", err)
+			return &response{alert: -1, closed: true}, nil
+		}
+		return resp, err
+	}
 	conn, err := p.dial()
 	if err != nil {
 		return nil, err
@@ -144,6 +166,9 @@ func (p *Prober) legacyGroups() []uint16 {
 
 // Run performs all probes.
 func (p *Prober) Run() (*Results, error) {
+	if p.quicAddr != "" {
+		return p.runQUIC()
+	}
 	// Reachability first, so connection errors are reported once.
 	conn, err := p.dial()
 	if err != nil {
@@ -167,6 +192,38 @@ func (p *Prober) Run() (*Results, error) {
 	if slices.Contains(p.res.Versions, VersionTLS13) {
 		p.tls13Details()
 	}
+	return p.res, nil
+}
+
+// runQUIC probes a QUIC server: TLS 1.3 only, carried in QUIC packets.
+func (p *Prober) runQUIC() (*Results, error) {
+	// The first probe doubles as the reachability check: UDP has no
+	// connection to fail, so no answer at all is an error here.
+	p.res.Probes++
+	resp, _, err := p.quicExchange(&clientHello{
+		version: VersionTLS12, tls13: true, suites: tls13Suites(),
+		groups: p.opt.Groups, sigAlgs: p.opt.SigAlgs, serverName: p.opt.ServerName,
+	}, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.accepted() || resp.hello.version != VersionTLS13 {
+		switch {
+		case resp.alert == 120:
+			p.note("the server refused the QUIC handshake: it does not support ALPN %s", strings.Join(p.opt.ALPN, ", "))
+		case resp.alert >= 0:
+			p.note("the server refused the QUIC handshake with TLS alert %d", resp.alert)
+		case resp.reason != "":
+			p.note("the server closed the QUIC connection: %s", resp.reason)
+		}
+		return p.res, nil
+	}
+	p.res.Versions = []uint16{VersionTLS13}
+	p.note("TLS carried over QUIC version 1 (RFC 9000), offering ALPN %s", strings.Join(p.opt.ALPN, ", "))
+	if err := p.enumTLS13(); err != nil {
+		return nil, err
+	}
+	p.tls13Details()
 	return p.res, nil
 }
 
@@ -476,6 +533,10 @@ func (p *Prober) tls13Details() {
 		if len(r.chain) > 0 {
 			p.addChain(r.chain)
 		}
+		if r.alert == 120 && p.quicAddr != "" && len(p.res.TLS13SigAlgs) == 0 {
+			p.note("the server refused the QUIC handshake: it does not support ALPN %s", strings.Join(p.opt.ALPN, ", "))
+			return
+		}
 		if !r.hasSig || !slices.Contains(offer, r.sigAlg) {
 			break
 		}
@@ -489,6 +550,10 @@ func (p *Prober) tls13Details() {
 
 // tls13Certificate fetches the TLS 1.3 certificate chain with crypto/tls.
 func (p *Prober) tls13Certificate() {
+	if p.quicAddr != "" {
+		p.note("TLS 1.3 certificate not retrieved: over QUIC it can be read only with an AES-GCM suite and a group this program computes")
+		return
+	}
 	p.res.Probes++
 	conn, err := p.dial()
 	if err != nil {

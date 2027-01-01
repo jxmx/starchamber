@@ -1,4 +1,5 @@
-// Command starchamber checks TLS, SMTP STARTTLS and SSH servers against the
+// Command starchamber checks TLS, HTTP/3 (QUIC), SMTP and IMAP STARTTLS, and
+// SSH servers against the
 // NIST cryptographic algorithm transition schedule, or against NSA CNSA 2.0.
 package main
 
@@ -25,7 +26,10 @@ const usage = `usage: starchamber <command> [flags] [target]
 
 Commands:
   tls HOST[:PORT]    check a TLS server (default port 443)
+  http3 HOST[:PORT]  check an HTTP/3 server's TLS over QUIC (default UDP port 443)
   smtp HOST[:PORT]   check an SMTP server's STARTTLS (default port 25)
+  imap HOST[:PORT]   check an IMAP server's STARTTLS (default port 143)
+  imaps HOST[:PORT]  check an IMAP server's implicit TLS (default port 993)
   ssh HOST[:PORT]    check an SSH server (default port 22)
   policy             list what the policy permits, deprecates and forbids
   version            print the version and the built-in policies
@@ -157,7 +161,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	ports := map[string]string{"tls": "443", "smtp": "25", "ssh": "22"}
+	ports := map[string]string{"tls": "443", "smtp": "25", "imap": "143", "imaps": "993", "ssh": "22", "http3": "443"}
 	port, ok := ports[cmd]
 	if !ok {
 		fmt.Fprintf(stderr, "starchamber: unknown command %q\n\n%s", cmd, usage)
@@ -170,16 +174,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	var rep *report.Report
 	switch cmd {
-	case "tls", "smtp":
+	case "tls", "smtp", "imap", "imaps", "http3":
 		dial := func() (net.Conn, error) { return net.DialTimeout("tcp", addr, *timeout) }
 		protocol := "TLS"
-		if cmd == "smtp" {
+		switch cmd {
+		case "smtp":
 			name := *ehlo
 			if name == "" {
 				name = ehloName()
 			}
 			dial = starttls.SMTP(addr, name, *timeout)
 			protocol = "SMTP STARTTLS"
+		case "imap":
+			dial = starttls.IMAP(addr, *timeout)
+			protocol = "IMAP STARTTLS"
+		case "imaps":
+			protocol = "IMAP TLS"
+		case "http3":
+			protocol = "HTTP/3 (QUIC)"
 		}
 		serverName := host
 		if *sni != "" {
@@ -192,7 +204,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if *verbose {
 			opt.Log = func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
 		}
-		res, err := tlsprobe.New(dial, opt).Run()
+		prober := tlsprobe.New(dial, opt)
+		if cmd == "http3" {
+			prober = tlsprobe.NewQUIC(addr, opt)
+		}
+		res, err := prober.Run()
 		if err != nil {
 			return fail(err)
 		}

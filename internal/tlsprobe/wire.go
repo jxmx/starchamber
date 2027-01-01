@@ -55,10 +55,12 @@ const (
 	extSupportedGroups      = 10
 	extECPointFormats       = 11
 	extSignatureAlgorithms  = 13
+	extALPN                 = 16
 	extPadding              = 21
 	extExtendedMasterSecret = 23
 	extSupportedVersions    = 43
 	extKeyShare             = 51
+	extQUICTransportParams  = 57
 	extRenegotiationInfo    = 0xff01
 
 	maxRecord = 1<<14 + 2048
@@ -80,6 +82,8 @@ type clientHello struct {
 	serverName string
 	noExt      bool   // SSLv3: no extensions
 	keyShare   []byte // TLS 1.3 KeyShareEntry to send; empty asks for a HelloRetryRequest
+	alpn       []string
+	quicParams []byte // QUIC transport parameters; set only for QUIC
 }
 
 func u16(b []byte, v uint16) []byte { return append(b, byte(v>>8), byte(v)) }
@@ -104,9 +108,13 @@ func (h *clientHello) marshal() []byte { return h.records(h.handshake()) }
 // handshake returns the ClientHello handshake message.
 func (h *clientHello) handshake() []byte {
 	random := make([]byte, 32)
-	sessionID := make([]byte, 32)
 	rand.Read(random)
-	rand.Read(sessionID)
+	// QUIC forbids a legacy session ID (RFC 9001 section 8.4).
+	var sessionID []byte
+	if h.quicParams == nil {
+		sessionID = make([]byte, 32)
+		rand.Read(sessionID)
+	}
 
 	var body []byte
 	body = u16(body, h.version)
@@ -126,6 +134,16 @@ func (h *clientHello) handshake() []byte {
 		}
 		if len(h.sigAlgs) > 0 {
 			exts = ext(exts, extSignatureAlgorithms, vec16(nil, list16(h.sigAlgs)))
+		}
+		if len(h.alpn) > 0 {
+			var protos []byte
+			for _, a := range h.alpn {
+				protos = vec8(protos, []byte(a))
+			}
+			exts = ext(exts, extALPN, vec16(nil, protos))
+		}
+		if h.quicParams != nil {
+			exts = ext(exts, extQUICTransportParams, h.quicParams)
 		}
 		if h.tls13 {
 			exts = ext(exts, extSupportedVersions, vec8(nil, list16([]uint16{VersionTLS13})))
@@ -180,6 +198,7 @@ type response struct {
 	hello        *serverHello
 	certificates [][]byte
 	keyExchange  []byte // ServerKeyExchange body
+	reason       string // QUIC CONNECTION_CLOSE reason, if any
 }
 
 func (r *response) accepted() bool { return r.hello != nil }

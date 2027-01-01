@@ -8,7 +8,7 @@ Somewhat like this historical [Star Chamber](https://www.britannica.com/topic/St
 
 ## Basics
 
-Checks TLS, SMTP STARTTLS and SSH servers against one of two built-in policies:
+Checks TLS, HTTP/3 (QUIC), SMTP and IMAP STARTTLS, and SSH servers against one of two built-in policies:
 
 - **`nist`** (default): the NIST cryptographic algorithm transition schedule
   published 2026-12-30
@@ -47,7 +47,10 @@ policies. Reports print the version too, and JSON reports include it as
 
 ```sh
 starchamber tls example.com            # port 443
+starchamber http3 example.com          # UDP port 443, TLS over QUIC
 starchamber smtp mail.example.com      # port 25, STARTTLS
+starchamber imap mail.example.com      # port 143, STARTTLS
+starchamber imaps mail.example.com     # port 993, implicit TLS
 starchamber ssh host.example.com:2222
 starchamber policy                     # what the policy permits, deprecates, forbids
 starchamber tls -profile cnsa2 -fetch-issuers example.com
@@ -82,6 +85,10 @@ deprecated, `2` if anything is forbidden, `3` on error.
     and its signature rated with the issuer's key (RSA size, ECDSA curve).
     The chain is put in order by subject and issuer names, so the order the
     server sends it in does not matter.
+- **HTTP/3**
+  - The same TLS 1.3 checks, carried over QUIC version 1 on UDP. The QUIC
+    endpoint often runs on a different TLS stack from the TCP one, so it can
+    offer different groups or serve a different certificate: check both.
 - **SSH**
   - Key exchange, host key, cipher and MAC lists.
   - The RSA host key size.
@@ -187,9 +194,13 @@ connections with CNSA clients.
   an AES-GCM suite and a group it can compute. It can compute every group
   except MLKEM512. If either is missing, it falls back to Go's TLS library,
   and the report shows any certificate it could not retrieve.
-- **SMTP checks make many connections.** Each probe is a separate SMTP session
-  (about 100 per server), which can trigger rate limits.
-- **SMTP is the only STARTTLS protocol.**
+- **HTTP/3 has no fallback.** Over QUIC the certificate and signature scheme
+  are read only with an AES-GCM suite and a group the tool computes; Go's TLS
+  library cannot stand in as it does over TCP. Only QUIC version 1 is
+  offered, with ALPN `h3`.
+- **STARTTLS checks make many connections.** Each probe is a separate SMTP or
+  IMAP session (about 100 per server), which can trigger rate limits.
+- **SMTP and IMAP are the only STARTTLS protocols.**
 - **ML-DSA-44 and ML-DSA-65 SSH host key names are not listed.** Only
   `ssh-mldsa-87`, named by the CNSA SSH draft, is listed. Other ML-DSA names
   are reported as unrated under `nist`.

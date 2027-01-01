@@ -198,9 +198,22 @@ func (p *Prober) tls13Handshake(group, suite uint16, sigAlgs []uint16) (*tls13Re
 		version: VersionTLS12, tls13: true, suites: []uint16{suite}, groups: []uint16{group},
 		sigAlgs: sigAlgs, serverName: p.opt.ServerName, keyShare: entry,
 	}
-	chMsg := ch.handshake()
-
 	p.res.Probes++
+	if p.quicAddr != "" {
+		resp, r, err := p.quicExchange(ch, ks, suite)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil {
+			if resp.alert >= 0 {
+				return &tls13Result{alert: resp.alert}, nil
+			}
+			return nil, errors.New("server did not accept the key share")
+		}
+		return r, nil
+	}
+
+	chMsg := ch.handshake()
 	conn, err := p.dial()
 	if err != nil {
 		return nil, err
@@ -211,6 +224,53 @@ func (p *Prober) tls13Handshake(group, suite uint16, sigAlgs []uint16) (*tls13Re
 		return nil, err
 	}
 	return readTLS13(conn, chMsg, ks, suite)
+}
+
+// suiteHash returns the hash and AES key length of a TLS 1.3 AES-GCM suite.
+func suiteHash(suite uint16) (func() hash.Hash, int) {
+	if suite == 0x1302 {
+		return sha512.New384, 32
+	}
+	return sha256.New, 16
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// handshakeSecrets returns the client and server handshake traffic secrets
+// (RFC 8446 section 7.1) for a shared secret and the ClientHello and
+// ServerHello messages.
+func handshakeSecrets(suite uint16, shared, chMsg, shMsg []byte) (client, server []byte, err error) {
+	newHash, _ := suiteHash(suite)
+	hlen := newHash().Size()
+	early, err := hkdf.Extract(newHash, make([]byte, hlen), nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	derived, err := expandLabel(newHash, early, "derived", newHash().Sum(nil), hlen)
+	if err != nil {
+		return nil, nil, err
+	}
+	hsSecret, err := hkdf.Extract(newHash, shared, derived)
+	if err != nil {
+		return nil, nil, err
+	}
+	th := newHash()
+	th.Write(chMsg)
+	th.Write(shMsg)
+	transcript := th.Sum(nil)
+	if client, err = expandLabel(newHash, hsSecret, "c hs traffic", transcript, hlen); err != nil {
+		return nil, nil, err
+	}
+	if server, err = expandLabel(newHash, hsSecret, "s hs traffic", transcript, hlen); err != nil {
+		return nil, nil, err
+	}
+	return client, server, nil
 }
 
 func readRecord(conn net.Conn) (byte, []byte, []byte, error) {
@@ -273,29 +333,8 @@ func readTLS13(conn net.Conn, chMsg []byte, ks *keyShare, suite uint16) (*tls13R
 		return nil, err
 	}
 
-	// Handshake traffic keys (RFC 8446 section 7.1).
-	newHash, keyLen := sha256.New, 16
-	if suite == 0x1302 {
-		newHash, keyLen = sha512.New384, 32
-	}
-	hlen := newHash().Size()
-	early, err := hkdf.Extract(newHash, make([]byte, hlen), nil)
-	if err != nil {
-		return nil, err
-	}
-	empty := newHash().Sum(nil)
-	derived, err := expandLabel(newHash, early, "derived", empty, hlen)
-	if err != nil {
-		return nil, err
-	}
-	hsSecret, err := hkdf.Extract(newHash, shared, derived)
-	if err != nil {
-		return nil, err
-	}
-	th := newHash()
-	th.Write(chMsg)
-	th.Write(shMsg)
-	serverSecret, err := expandLabel(newHash, hsSecret, "s hs traffic", th.Sum(nil), hlen)
+	newHash, keyLen := suiteHash(suite)
+	_, serverSecret, err := handshakeSecrets(suite, shared, chMsg, shMsg)
 	if err != nil {
 		return nil, err
 	}
@@ -307,11 +346,7 @@ func readTLS13(conn net.Conn, chMsg []byte, ks *keyShare, suite uint16) (*tls13R
 	if err != nil {
 		return nil, err
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := newGCM(key)
 	if err != nil {
 		return nil, err
 	}
