@@ -1,4 +1,12 @@
-# starchamber
+# Starchamber
+![GitHub License](https://img.shields.io/github/license/jxmx/Starchamber?style=for-the-badge)
+![Go](https://img.shields.io/badge/go-%2300ADD8.svg?style=for-the-badge&logo=go&logoColor=white)
+
+
+
+Somewhat like this historical [Star Chamber](https://www.britannica.com/topic/Star-Chamber), Starchamber is designed to help you continue to operate in secret. Starchamber is a scanner to efficiently check compliance with cryptographic standards, notably in the transition to "post quantium" algorithms.
+
+## Basics
 
 Checks TLS, SMTP STARTTLS and SSH servers against one of two built-in policies:
 
