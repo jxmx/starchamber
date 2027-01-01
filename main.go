@@ -1,5 +1,5 @@
 // Command starchamber checks TLS, SMTP STARTTLS and SSH servers against the
-// NIST cryptographic algorithm transition schedule.
+// NIST cryptographic algorithm transition schedule, or against NSA CNSA 2.0.
 package main
 
 import (
@@ -9,9 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"starchamber/internal/chain"
 	"starchamber/internal/report"
 	"starchamber/internal/sshprobe"
 	"starchamber/internal/starttls"
@@ -29,7 +31,12 @@ Commands:
 
 Flags:
   -date YYYY-MM-DD   evaluate the policy as of this date (default: today)
-  -policy FILE       use this policy file instead of the built-in one
+  -profile NAME      built-in policy: nist (NIST transition schedule, the
+                     default) or cnsa2 (NSA CNSA 2.0, CNSA 1.0 transitional)
+  -policy FILE       use this policy file instead of a built-in one
+  -fetch-issuers     fetch CA certificates the server does not send (usually
+                     the root) from the certificates' caIssuers URLs over
+                     HTTP, to rate the whole chain
   -json              print JSON
   -v                 show every algorithm component and its notes
   -timeout DURATION  per-connection timeout (default 10s)
@@ -61,6 +68,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	dateFlag := fs.String("date", "", "")
 	policyFlag := fs.String("policy", "", "")
+	profileFlag := fs.String("profile", policy.DefaultProfile, "")
+	fetchIssuers := fs.Bool("fetch-issuers", false, "")
 	jsonFlag := fs.Bool("json", false, "")
 	verbose := fs.Bool("v", false, "")
 	timeout := fs.Duration("timeout", 10*time.Second, "")
@@ -90,9 +99,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	pol, err := loadPolicy(*policyFlag)
+	pol, err := loadPolicy(*policyFlag, *profileFlag)
 	if err != nil {
 		return fail(err)
+	}
+	// Probe with every group and signature scheme any built-in profile knows,
+	// so that a narrow policy (CNSA) still sees everything the server accepts.
+	probeGroups, probeSigAlgs := codes(pol.TLS.Groups), codes(pol.TLS.SignatureSchemes)
+	for _, name := range policy.ProfileNames() {
+		p, err := policy.Profile(name)
+		if err != nil {
+			return fail(err)
+		}
+		probeGroups = merge(probeGroups, codes(p.TLS.Groups))
+		probeSigAlgs = merge(probeSigAlgs, codes(p.TLS.SignatureSchemes))
 	}
 	on := time.Now()
 	if *dateFlag != "" {
@@ -141,7 +161,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		opt := tlsprobe.Options{
 			ServerName: serverName, Timeout: *timeout,
-			Groups: codes(pol.TLS.Groups), SigAlgs: codes(pol.TLS.SignatureSchemes),
+			Groups: probeGroups, SigAlgs: probeSigAlgs,
 		}
 		if *verbose {
 			opt.Log = func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
@@ -151,6 +171,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		rep = report.New(pol, on, addr, protocol)
+		if *fetchIssuers {
+			rep.FetchIssuers = chain.HTTPFetcher(*timeout)
+		}
 		rep.TLS(res)
 		rep.Data = res
 	case "ssh":
@@ -195,9 +218,9 @@ func palette(when string, out io.Writer) (report.Palette, error) {
 	return report.NoColor, fmt.Errorf("bad -color %q: use auto, always or never", when)
 }
 
-func loadPolicy(path string) (*policy.Policy, error) {
+func loadPolicy(path, profile string) (*policy.Policy, error) {
 	if path == "" {
-		return policy.Default()
+		return policy.Profile(profile)
 	}
 	return policy.LoadFile(path)
 }
@@ -220,6 +243,16 @@ func codes(t policy.Table) []uint16 {
 		}
 	}
 	return out
+}
+
+// merge appends the codes of b that a does not have.
+func merge(a, b []uint16) []uint16 {
+	for _, c := range b {
+		if !slices.Contains(a, c) {
+			a = append(a, c)
+		}
+	}
+	return a
 }
 
 func ehloName() string {

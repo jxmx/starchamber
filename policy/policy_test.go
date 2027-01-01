@@ -144,3 +144,102 @@ func TestNextChange(t *testing.T) {
 		t.Errorf("secp384r1 in 2029: next change %+v", r.Next)
 	}
 }
+
+func TestProfilesLoad(t *testing.T) {
+	for _, name := range ProfileNames() {
+		if _, err := Profile(name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Profile("nope"); err == nil {
+		t.Error("unknown profile loaded")
+	}
+}
+
+func TestCNSA2(t *testing.T) {
+	p, err := Profile("cnsa2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		table, name, date, want string
+		bits                    int
+	}{
+		{"tls.groups", "MLKEM1024", "2040-01-01", "acceptable", 0},
+		{"tls.groups", "secp384r1", "2030-12-31", "transitional", 0},
+		{"tls.groups", "secp384r1", "2031-01-01", "not_approved", 0},
+		{"tls.versions", "TLSv1.2", "2031-01-01", "not_approved", 0},
+		{"tls.groups", "SecP384r1MLKEM1024", "2031-12-31", "transitional", 0},
+		{"tls.groups", "SecP384r1MLKEM1024", "2032-01-01", "not_approved", 0},
+		{"tls.signature_schemes", "ecdsa_secp384r1_sha384", "2031-12-31", "transitional", 0},
+		{"tls.signature_schemes", "ecdsa_secp384r1_sha384", "2032-01-01", "not_approved", 0},
+		{"tls.groups", "ffdhe3072", "2026-12-31", "transitional", 0},
+		{"tls.versions", "TLSv1.3", "2040-01-01", "acceptable", 0},
+		{"tls.versions", "TLSv1.2", "2026-12-31", "transitional", 0},
+		{"tls.signature_schemes", "mldsa87", "2026-12-31", "acceptable", 0},
+		{"tls.signature_schemes", "rsa_pss_rsae_sha384", "2026-12-31", "transitional", 3072},
+		{"tls.signature_schemes", "rsa_pss_rsae_sha384", "2026-12-31", "transitional", 4096},
+		{"tls.signature_schemes", "rsa_pss_rsae_sha384", "2026-12-31", "not_approved", 2048},
+		{"tls.signature_schemes", "rsa_pss_rsae_sha384", "2026-12-31", "not_approved", 8192},
+		{"tls13.cipher_suites", "TLS_AES_256_GCM_SHA384", "2026-12-31", "acceptable", 0},
+		{"ssh.kex", "mlkem1024-sha384", "2026-12-31", "acceptable", 0},
+		{"ssh.kex", "diffie-hellman-group16-sha512", "2026-12-31", "transitional", 0},
+		{"ssh.host_key", "ssh-mldsa-87", "2026-12-31", "acceptable", 0},
+	}
+	for _, c := range cases {
+		id, ok := p.Tables()[c.table][c.name]
+		if !ok {
+			t.Errorf("%s.%s missing", c.table, c.name)
+			continue
+		}
+		if got := p.Rate(id, day(c.date), c.bits, nil, nil).Status; got != c.want {
+			t.Errorf("%s.%s on %s (bits %d) = %s, want %s", c.table, c.name, c.date, c.bits, got, c.want)
+		}
+	}
+	// A closed list: what is not named is not approved.
+	for table, name := range map[string]string{
+		"tls.groups": "x25519", "tls13.cipher_suites": "TLS_AES_128_GCM_SHA256",
+		"ssh.kex": "mlkem768x25519-sha256", "ssh.macs": "hmac-sha2-512", "tls.versions": "TLSv1.1",
+	} {
+		if _, ok := p.Tables()[table][name]; ok {
+			t.Errorf("%s.%s should not be listed", table, name)
+		}
+	}
+	if got := p.Unlisted().Status; got != "not_approved" {
+		t.Errorf("unlisted = %s", got)
+	}
+	if got := p.Category(p.Unlisted().Status); got != "forbidden" {
+		t.Errorf("unlisted category = %s", got)
+	}
+	// A primitive the policy does not have (e.g. an unlisted curve) rates as unlisted.
+	if got := p.Rate(Ident{Uses: []string{"curve P-256"}}, day("2026-12-31"), 0, nil, nil).Status; got != "not_approved" {
+		t.Errorf("unknown primitive = %s", got)
+	}
+	r := p.Rate(p.TLS.Groups["secp384r1"], day("2026-12-31"), 0, nil, nil)
+	if r.Next == nil || r.Next.Status != "not_approved" || r.Next.From != "2031-01-01" {
+		t.Errorf("secp384r1 next change %+v", r.Next)
+	}
+}
+
+func TestMaxBitsValidation(t *testing.T) {
+	bad := `
+[meta]
+policy_id = "x"
+severity = ["acceptable", "not_covered"]
+unlisted = "nope"
+[meta.report_as]
+acceptable = "permitted"
+not_covered = "unrated"
+[schedules]
+ok = [ { status = "acceptable" } ]
+[primitives]
+a = { schedule = "ok", basis = "cnsa", min_bits = 3072, below_min = "not_covered", max_bits = 2048, above_max = "not_covered" }
+b = { schedule = "ok", basis = "cnsa", max_bits = 2048 }
+`
+	_, err := Load([]byte(bad))
+	for _, want := range []string{"meta.unlisted", "max_bits is below min_bits", "max_bits and above_max go together"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("expected %q in %v", want, err)
+		}
+	}
+}

@@ -1,0 +1,218 @@
+# NSA CNSA 2.0 policy profile for TLS, SMTP STARTTLS and SSH checks.
+#
+# CNSA is a closed list: an algorithm or identifier this file does not name is not
+# approved for National Security Systems (meta.unlisted = "not_approved"). The NIST
+# profile's local decisions (ChaCha20-Poly1305, Camellia, ARIA) do NOT carry over.
+#
+# Sources
+#   CNSA 2.0, as profiled for each protocol (read 2026-12-31):
+#     draft-becker-cnsa2-tls-profile-07 (2026-12-06)  TLS 1.3 only; TLS_AES_256_GCM_SHA384,
+#       MLKEM1024 (0x0202) and mldsa87 (0x0906) only. "Any connection negotiated to TLS
+#       version 1.2 or lower cannot be CNSA compliant." Servers that still support TLS 1.2
+#       during the transition must keep to RFC 9151.
+#       https://datatracker.ietf.org/doc/html/draft-becker-cnsa2-tls-profile
+#     draft-becker-cnsa2-ssh-profile-08 (2026-12-03)  mlkem1024-sha384, ssh-mldsa-87,
+#       AEAD_AES_256_GCM / aes256-gcm@openssh.com only. "Any algorithms not appearing in
+#       the above list MUST NOT be negotiated."
+#       https://datatracker.ietf.org/doc/html/draft-becker-cnsa2-ssh-profile-08
+#     draft-jenkins-cnsa2-pkix-profile-08 (2026-12-02)  every certificate in the path is
+#       signed with ML-DSA-87 and carries an ML-DSA-87 or ML-KEM-1024 key.
+#       https://datatracker.ietf.org/doc/html/draft-jenkins-cnsa2-pkix-profile
+#   CNSA 1.0, rated "transitional":
+#     RFC 9151 (TLS 1.2/1.3): ECDHE/DHE/RSA with AES-256-GCM and SHA-384; secp384r1,
+#       ffdhe3072, ffdhe4096; ECDSA P-384 or RSA 3072/4096 with SHA-384.
+#       https://www.rfc-editor.org/rfc/rfc9151.html
+#     RFC 9212 (SSH): ecdh-sha2-nistp384, diffie-hellman-group15-sha512,
+#       diffie-hellman-group16-sha512; ecdsa-sha2-nistp384, rsa-sha2-512 (3072 or 4096
+#       bits); AEAD_AES_256_GCM / aes256-gcm@openssh.com.
+#       https://www.rfc-editor.org/rfc/rfc9212.html
+#   Transition dates: NSA, "CNSA 2.0 and Quantum Computing FAQ", Ver. 2.2, October 2026
+#     (U/OO/6072712-26, PP-26-3194), section Timeframe:
+#       "By December 31, 2030, all NSS equipment and services that cannot support CNSA 2.0
+#       must be phased out ... this is also the date at which NSA expects encryption to
+#       be broadly QR by default."
+#       "By December 31, 2031, CNSA 2.0 algorithms are mandated for use, unless otherwise
+#       noted, to achieve full QR for NSS."
+#     and section CNSSP 15: NSS "are required to have QR encryption in place no later than
+#     when the EO [14412] requires for FCEB", i.e. post-quantum key establishment by the
+#     end of 2030 and quantum-resistant signatures by the end of 2031. So:
+#       CNSA 1.0 key establishment (and TLS 1.2, which cannot carry ML-KEM): through
+#         2030-12-31 (schedules.cnsa1-kex-transition).
+#       CNSA 1.0 signatures: through 2031-12-31 (schedules.cnsa1-transition).
+#   Hybrids: NSA advisory "Immediate Actions to Push Toward Post-Quantum", PP-26-4956,
+#     December 2026: "If needing a hybrid key exchange, configure according to IETF RFC
+#     10024." The FAQ (Hybrids and composites): NSA "will not require" hybrids, and only
+#     a hybrid NSA has identified counts as "CNSA 2.0 compliant".
+#   CNSA 1.0 algorithms: CNSS Policy 15 (October 2016), as tabled in PP-26-4956: AES-256,
+#     ECDH and ECDSA on P-384, SHA-384, DH (RFC 3526) and RSA with a minimum 3072-bit
+#     modulus. This profile keeps the stricter TLS and SSH profile rules (RFC 9151,
+#     RFC 9212): RSA of exactly 3072 or 4096 bits, and ffdhe3072/4096 in TLS.
+#   Not rated: acquisition milestones (CNSA 2.0 in new NSS acquisitions from 2027-01-01),
+#     which concern products, not connections.
+#
+# Derived ratings (basis = "derived"), review these:
+#   - Hybrid ML-KEM-1024 + P-384 (SecP384r1MLKEM1024, mlkem1024nistp384-sha384) is not in
+#     either CNSA 2.0 draft, which require ML-KEM-1024 alone. PP-26-4956 allows hybrid key
+#     exchange per RFC 10024 in the interim, and its key establishment is quantum
+#     resistant, so it is transitional until the 2031-12-31 CNSA 2.0 mandate.
+#
+# File format: as in nist-transitions-2026-12-30.toml. basis = "cnsa" means the row comes
+# directly from the documents above (`source` names them).
+
+[meta]
+policy_id = "cnsa-2.0-2026-12-31"
+created = 2026-12-31
+
+severity = ["acceptable", "transitional", "not_covered", "not_approved"]
+unlisted = "not_approved"
+
+[meta.report_as]
+acceptable   = "permitted"
+transitional = "deprecated"
+not_covered  = "unrated"
+not_approved = "forbidden"
+
+[meta.status_definitions]
+acceptable   = "CNSA 2.0."
+transitional = "CNSA 1.0 (or an interim hybrid): allowed while moving to CNSA 2.0, until 2030-12-31 for key establishment and 2031-12-31 for signatures."
+not_covered  = "Not rated by this profile."
+not_approved = "Not approved for National Security Systems."
+
+# ---------------------------------------------------------------------------
+# Schedules
+# ---------------------------------------------------------------------------
+[schedules]
+cnsa2 = [ { status = "acceptable" } ]
+not_approved = [ { status = "not_approved" } ]
+
+# CNSA 1.0 key establishment: quantum-resistant encryption is due by the end of 2030.
+cnsa1-kex-transition = [
+  { status = "transitional", until = 2030-12-31 },
+  { status = "not_approved" },
+]
+
+# CNSA 1.0 signatures (and hybrids): CNSA 2.0 is mandated from the end of 2031.
+cnsa1-transition = [
+  { status = "transitional", until = 2031-12-31 },
+  { status = "not_approved" },
+]
+
+# ---------------------------------------------------------------------------
+# Primitives
+# ---------------------------------------------------------------------------
+[primitives]
+# --- CNSA 2.0 ---
+ml-kem-1024 = { schedule = "cnsa2", basis = "cnsa", source = "CNSA 2.0; TLS draft 7.2, SSH draft 5.2", note = "The only CNSA 2.0 key establishment algorithm." }
+ml-dsa-87 = { schedule = "cnsa2", basis = "cnsa", source = "CNSA 2.0; TLS draft 8, SSH draft 5.3, PKIX draft 4", note = "The only CNSA 2.0 signature algorithm for TLS, SSH and certificates." }
+aes-256-gcm = { schedule = "cnsa2", basis = "cnsa", source = "CNSA 2.0 (AES-256); TLS draft 7.1, SSH draft 5.4", note = "CNSA allows AES-256 only; the TLS and SSH profiles allow only GCM." }
+sha384 = { schedule = "cnsa2", basis = "cnsa", source = "CNSA 2.0 (SHA-384/512); TLS draft (HKDF), SSH draft 5.2" }
+sha512 = { schedule = "cnsa2", basis = "cnsa", source = "CNSA 2.0 (SHA-384/512); SSH draft 5.2, RFC 9212", note = "SSH exchange hash and RSA host key signatures. TLS and certificates use SHA-384." }
+
+# --- CNSA 1.0 (transitional) ---
+tls12 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "TLS draft 1, 5, 6; RFC 9151", note = "A TLS 1.2 connection cannot be CNSA 2.0 compliant and cannot use ML-KEM, so it ends with CNSA 1.0 key establishment. Until then it must follow RFC 9151. PP-26-4956: 'Where TLS 1.3 is not possible, ensure use of TLS 1.2 and follow CNSA suite 1.0 guidelines.'" }
+ecdh-p384 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 5.1, RFC 9212 5", note = "CNSA 1.0: ECDH on P-384 only." }
+ecdsa-p384 = { schedule = "cnsa1-transition", basis = "cnsa", source = "RFC 9151 5.2, RFC 9212 5", note = "CNSA 1.0: ECDSA on P-384 only." }
+ffdh-3072-4096 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 5.3, RFC 9212 5", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", note = "CNSA 1.0: 3072- or 4096-bit groups only (ffdhe3072/ffdhe4096 in TLS, groups 15/16 in SSH)." }
+rsa-sign = { schedule = "cnsa1-transition", basis = "cnsa", source = "RFC 9151 5.2, RFC 9212 7.1", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", note = "CNSA 1.0: the modulus must be 3072 or 4096 bits." }
+rsa-kt = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 4.1, 6", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", note = "TLS 1.2 RSA key transport with a 3072- or 4096-bit modulus. The certificate key is rated separately." }
+hybrid-mlkem1024-p384 = { schedule = "cnsa1-transition", basis = "derived", source = "PP-26-4956 (RFC 10024 hybrids); FAQ v2.2 Hybrids; TLS draft 7.2, SSH draft 5.2", note = "Not in the CNSA 2.0 drafts, which require ML-KEM-1024 alone. NSA allows hybrid key exchange per RFC 10024 in the interim; its ML-KEM-1024 input makes key establishment quantum resistant, so it lasts until CNSA 2.0 is mandated." }
+
+# ---------------------------------------------------------------------------
+# TLS (also used for SMTP STARTTLS)
+# ---------------------------------------------------------------------------
+[tls]
+ignore = ["TLS_EMPTY_RENEGOTIATION_INFO_SCSV", "TLS_FALLBACK_SCSV"]
+
+[tls.versions]
+"TLSv1.3" = { uses = [] }
+"TLSv1.2" = { uses = ["tls12"] }
+
+[tls.groups]
+MLKEM1024 = { code = 514, uses = ["ml-kem-1024"] }
+SecP384r1MLKEM1024 = { code = 4589, uses = ["hybrid-mlkem1024-p384"] }
+secp384r1 = { code = 24, uses = ["ecdh-p384"] }
+ffdhe3072 = { code = 257, uses = ["ffdh-3072-4096"], bits = 3072 }
+ffdhe4096 = { code = 258, uses = ["ffdh-3072-4096"], bits = 4096 }
+
+# TLS 1.2 DHE without a negotiated group: the server's prime, by its group name.
+# RFC 9151 names only the RFC 7919 groups, so the RFC 3526 MODP groups are not listed.
+[tls.dhe_params]
+ffdhe3072 = { uses = ["ffdh-3072-4096"] }
+ffdhe4096 = { uses = ["ffdh-3072-4096"] }
+
+[tls.signature_schemes]
+mldsa87 = { code = 0x0906, uses = ["ml-dsa-87"] }
+ecdsa_secp384r1_sha384 = { code = 0x0503, uses = ["ecdsa-p384", "sha384"] }
+rsa_pss_rsae_sha384 = { code = 0x0805, uses = ["rsa-sign", "sha384"] }
+rsa_pss_pss_sha384 = { code = 0x080a, uses = ["rsa-sign", "sha384"] }
+rsa_pkcs1_sha384 = { code = 0x0501, uses = ["rsa-sign", "sha384"], note = "TLS 1.2 (RFC 9151 6.2)." }
+
+[tls13.cipher_suites]
+TLS_AES_256_GCM_SHA384 = { code = 0x1302, uses = ["aes-256-gcm", "sha384"] }
+
+# TLS 1.2 suites, split as in the NIST profile. RFC 9151 allows exactly
+# TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+# TLS_DHE_RSA_WITH_AES_256_GCM_SHA384 and TLS_RSA_WITH_AES_256_GCM_SHA384.
+[tls12.key_exchange]
+ECDHE_ECDSA = { uses = ["tls12"], negotiated = "group", auth = "signature" }
+ECDHE_RSA = { uses = ["tls12"], negotiated = "group", auth = "signature" }
+DHE_RSA = { uses = ["tls12"], negotiated = "group", auth = "signature" }
+RSA = { uses = ["tls12", "rsa-kt"] }
+
+[tls12.ciphers]
+AES_256_GCM = { uses = ["aes-256-gcm"] }
+
+[tls12.macs]
+SHA384 = { uses = ["sha384"], note = "The PRF hash of a GCM suite." }
+
+# ---------------------------------------------------------------------------
+# X.509 certificates: every certificate in the path, CAs included
+# ---------------------------------------------------------------------------
+[x509.public_keys]
+"ML-DSA-87" = { uses = ["ml-dsa-87"] }
+"ML-KEM-1024" = { uses = ["ml-kem-1024"], note = "PKIX draft 4: an ML-KEM-1024 key-establishment certificate." }
+RSA = { uses = ["rsa-sign"] }
+
+[x509.ecdsa_curves]
+"P-384" = { uses = ["ecdsa-p384"] }
+
+# Static ECDH is not in RFC 9151.
+[x509.ecdh_curves]
+
+# The issuer's key supplies the RSA size, and the curve for certificate_curve entries.
+[x509.signature_algorithms]
+"ML-DSA-87" = { uses = ["ml-dsa-87"] }
+"ecdsa-with-SHA384" = { uses = ["ecdsa-p384", "sha384"], certificate_curve = true }
+sha384WithRSAEncryption = { uses = ["rsa-sign", "sha384"] }
+rsassaPss = { uses = ["rsa-sign"], note = "The hash in the PSS parameters is rated too." }
+
+# ---------------------------------------------------------------------------
+# SSH
+# ---------------------------------------------------------------------------
+[ssh]
+ignore = [
+  "ext-info-c",
+  "ext-info-s",
+  "kex-strict-c-v00@openssh.com",
+  "kex-strict-s-v00@openssh.com",
+]
+
+[ssh.kex]
+"mlkem1024-sha384" = { uses = ["ml-kem-1024", "sha384"] }
+"mlkem1024nistp384-sha384" = { uses = ["hybrid-mlkem1024-p384", "sha384"] }
+"ecdh-sha2-nistp384" = { uses = ["ecdh-p384", "sha384"] }
+"diffie-hellman-group15-sha512" = { uses = ["ffdh-3072-4096", "sha512"], bits = 3072 }
+"diffie-hellman-group16-sha512" = { uses = ["ffdh-3072-4096", "sha512"], bits = 4096 }
+
+[ssh.host_key]
+"ssh-mldsa-87" = { uses = ["ml-dsa-87"] }
+"ecdsa-sha2-nistp384" = { uses = ["ecdsa-p384", "sha384"] }
+"rsa-sha2-512" = { uses = ["rsa-sign", "sha512"] }
+
+[ssh.ciphers]
+"AEAD_AES_256_GCM" = { uses = ["aes-256-gcm"] }
+"aes256-gcm@openssh.com" = { uses = ["aes-256-gcm"] }
+
+# With aes256-gcm@openssh.com the MAC is implicit and the MAC list may be empty.
+[ssh.macs]
+"AEAD_AES_256_GCM" = { uses = ["aes-256-gcm"] }

@@ -28,7 +28,7 @@
 #                      schedule. `note` says what was decided.
 #
 # Anything not listed here should be reported as "not_covered" by the scripts.
-# NSA CNSA 2.0 and SP 800-52 are not part of this file.
+# SP 800-52 is not part of this file. NSA CNSA 2.0 is a separate profile: cnsa-2.0.toml.
 #
 # Local policy decisions (basis = "local"):
 #   - ChaCha20-Poly1305, Camellia and ARIA are permitted in identifiers defined by a
@@ -469,6 +469,9 @@ Ed448 = { uses = ["ed448"] }
 "ML-DSA-65" = { uses = ["ml-dsa-65"] }
 "ML-DSA-87" = { uses = ["ml-dsa-87"] }
 "SLH-DSA" = { uses = ["slh-dsa"] }
+"ML-KEM-512" = { uses = ["ml-kem-512"] }
+"ML-KEM-768" = { uses = ["ml-kem-768"] }
+"ML-KEM-1024" = { uses = ["ml-kem-1024"] }
 
 [x509.ecdsa_curves]
 "P-192" = { uses = ["ecdsa-p192"] }
@@ -552,6 +555,7 @@ ignore = [
 "mlkem768x25519-sha256" = { uses = ["hybrid-mlkem768-x25519", "sha256"] }
 "mlkem768nistp256-sha256" = { uses = ["hybrid-mlkem768-p256", "sha256"] }
 "mlkem1024nistp384-sha384" = { uses = ["hybrid-mlkem1024-p384", "sha384"] }
+"mlkem1024-sha384" = { uses = ["ml-kem-1024", "sha384"], note = "ML-KEM-1024 alone, as named in draft-becker-cnsa2-ssh-profile-08." }
 "sntrup761x25519-sha512" = { uses = ["hybrid-sntrup761-x25519", "sha512"] }
 "sntrup761x25519-sha512@openssh.com" = { uses = ["hybrid-sntrup761-x25519", "sha512"] }
 "curve25519-sha256" = { uses = ["x25519", "sha256"] }
@@ -574,6 +578,7 @@ ignore = [
 
 # Host key / signature algorithms. For RSA, also check the host key modulus.
 [ssh.host_key]
+"ssh-mldsa-87" = { uses = ["ml-dsa-87"], note = "As named in draft-becker-cnsa2-ssh-profile-08." }
 "ssh-ed25519" = { uses = ["ed25519"] }
 "ssh-ed25519-cert-v01@openssh.com" = { uses = ["ed25519"] }
 "sk-ssh-ed25519@openssh.com" = { uses = ["ed25519"] }

@@ -17,8 +17,10 @@ import (
 func PolicyList(w io.Writer, pol *policy.Policy, on time.Time, asJSON bool, pal Palette) error {
 	tables := pol.Tables()
 	paths := make([]string, 0, len(tables))
-	for p := range tables {
-		paths = append(paths, p)
+	for p, t := range tables {
+		if len(t) > 0 {
+			paths = append(paths, p)
+		}
 	}
 	sort.Strings(paths)
 
@@ -35,7 +37,10 @@ func PolicyList(w io.Writer, pol *policy.Policy, on time.Time, asJSON bool, pal 
 		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"policy": pol.Meta.PolicyID, "evaluated_for": on.Format(time.DateOnly), "tables": out})
+		return enc.Encode(map[string]any{
+			"policy": pol.Meta.PolicyID, "evaluated_for": on.Format(time.DateOnly), "tables": out,
+			"unlisted": pol.Category(pol.Unlisted().Status),
+		})
 	}
 
 	type group struct {
@@ -83,6 +88,9 @@ func PolicyList(w io.Writer, pol *policy.Policy, on time.Time, asJSON bool, pal 
 		for _, g := range ordered {
 			fmt.Fprintf(w, "  %s\n      %s\n", pal.Paint(g.label+":", g.score), strings.Join(g.names, ", "))
 		}
+	}
+	if u := pol.Unlisted(); u.Status != policy.NotCovered {
+		fmt.Fprintf(w, "\n%s\n", pal.Paint("Anything not listed: "+pol.Category(u.Status), Score(pol, u, on)))
 	}
 	fmt.Fprintf(w, "\n* the final rating also depends on what is negotiated (group, prime or certificate)\n")
 	if pal.Enabled() {

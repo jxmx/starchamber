@@ -1,8 +1,12 @@
 # starchamber
 
-Checks TLS, SMTP STARTTLS and SSH servers against the NIST cryptographic
-algorithm transition schedule published 2026-12-30
-(<https://csrc.nist.gov/projects/crypto-transitions/timelines>).
+Checks TLS, SMTP STARTTLS and SSH servers against one of two built-in policies:
+
+- **`nist`** (default): the NIST cryptographic algorithm transition schedule
+  published 2026-12-30
+  (<https://csrc.nist.gov/projects/crypto-transitions/timelines>).
+- **`cnsa2`**: NSA CNSA 2.0 for National Security Systems, with CNSA 1.0
+  allowed as transitional (see [CNSA 2.0 profile](#the-cnsa-20-profile)).
 
 It is a single static binary with the policy built in. It talks to servers
 directly with hand-built handshakes. It does not use the local OpenSSL or SSH
@@ -26,12 +30,15 @@ starchamber tls example.com            # port 443
 starchamber smtp mail.example.com      # port 25, STARTTLS
 starchamber ssh host.example.com:2222
 starchamber policy                     # what the policy permits, deprecates, forbids
+starchamber tls -profile cnsa2 -fetch-issuers example.com
 ```
 
 | Flag | Meaning |
 |---|---|
 | `-date 2028-01-01` | Evaluate the policy as of another date (default: today). |
-| `-policy FILE` | Use another policy file instead of the built-in one. |
+| `-profile NAME` | Built-in policy: `nist` (default) or `cnsa2`. |
+| `-policy FILE` | Use a policy file instead of a built-in one. |
+| `-fetch-issuers` | Fetch CA certificates the server does not send (usually the root) from the caIssuers URLs, to rate the whole chain. |
 | `-json` | Print JSON, including the raw probe data. |
 | `-v` | Show every algorithm component with its notes. |
 | `-timeout 10s` | Set the per-connection timeout. |
@@ -50,7 +57,10 @@ deprecated, `2` if anything is forbidden, `3` on error.
   - Key exchange groups for TLS 1.2 and 1.3, including the ML-KEM groups and hybrids.
   - TLS 1.2 DHE primes, matched against the RFC 3526 and RFC 7919 groups.
   - Signature schemes for TLS 1.2 and TLS 1.3.
-  - Each certificate's key and signature algorithm.
+  - Every certificate in the chain, from the leaf to the root: each one's key,
+    and its signature rated with the issuer's key (RSA size, ECDSA curve).
+    The chain is put in order by subject and issuer names, so the order the
+    server sends it in does not matter.
 - **SSH**
   - Key exchange, host key, cipher and MAC lists.
   - The RSA host key size.
@@ -78,18 +88,76 @@ Each line also shows the next scheduled change, such as "deprecated from
 the terminal advertises it (`COLORTERM=truecolor`) and the 256-color palette
 otherwise. On Windows the console's ANSI support is turned on automatically.
 
-## The policy file
+## The policy files
 
 [policy/nist-transitions-2026-12-30.toml](policy/nist-transitions-2026-12-30.toml)
-is the single source of ratings, and its header explains the format. Every
-algorithm records where its rating comes from:
+is the source of the `nist` profile's ratings, and its header explains the
+format. Every algorithm records where its rating comes from:
 
 - **`nist`**: taken directly from NIST's catalog.
+- **`cnsa`**: taken directly from the CNSA documents (CNSA profile only).
 - **`derived`**: NIST does not name the algorithm, so the rating is an
   interpretation of a NIST rule, explained in the entry's note.
 - **`local`**: a local policy decision.
 
 Edit the file and rebuild to change the built-in policy, or pass `-policy`.
+
+## Certificate chains
+
+Servers usually send the leaf and the intermediate CAs but not the root. The
+last certificate sent is then signed by a key the tool does not have, so that
+signature is rated by its algorithm and hash only, and a note says so. With
+`-fetch-issuers` the tool downloads the missing issuers from each
+certificate's Authority Information Access caIssuers URL (DER, PEM, or a
+PKCS #7 `.p7c` bundle; `http` and `https` only, at most 5 per chain) until it
+reaches a self-signed root. This makes extra HTTP requests to the CA's
+servers, so it is off by default.
+
+A root's self-signature is not rated: a root is trusted because it is in the
+trust store, not because of its signature. Its key is rated, because it signs
+the next certificate down.
+
+## The CNSA 2.0 profile
+
+[policy/cnsa-2.0.toml](policy/cnsa-2.0.toml) is a closed list: anything it does
+not name is forbidden.
+
+| Rating | What |
+|---|---|
+| Permitted (CNSA 2.0) | TLS 1.3 with `TLS_AES_256_GCM_SHA384`, `MLKEM1024` and `mldsa87`. SSH `mlkem1024-sha384`, `ssh-mldsa-87` and AES-256-GCM. ML-DSA-87 on every certificate. |
+| Deprecated until 2030-12-31 (CNSA 1.0 key establishment) | TLS 1.2, P-384 ECDH, ffdhe3072/4096 and SSH groups 15/16, RSA key transport. |
+| Deprecated until 2031-12-31 (CNSA 1.0 signatures, interim hybrids) | P-384 ECDSA, RSA of exactly 3072 or 4096 bits, SHA-384 signatures, and ML-KEM-1024 + P-384 hybrids. |
+| Forbidden | Everything else, including AES-128, SHA-256, P-256, X25519, ML-KEM-768 and its hybrids, ChaCha20-Poly1305, and SSH HMACs. |
+
+The protocol rules come from the IETF CNSA 2.0 profiles:
+[draft-becker-cnsa2-tls-profile-07](https://datatracker.ietf.org/doc/html/draft-becker-cnsa2-tls-profile),
+[draft-becker-cnsa2-ssh-profile-08](https://datatracker.ietf.org/doc/html/draft-becker-cnsa2-ssh-profile-08)
+and [draft-jenkins-cnsa2-pkix-profile-08](https://datatracker.ietf.org/doc/html/draft-jenkins-cnsa2-pkix-profile).
+The CNSA 1.0 rules come from [RFC 9151](https://www.rfc-editor.org/rfc/rfc9151.html)
+and [RFC 9212](https://www.rfc-editor.org/rfc/rfc9212.html).
+
+The dates come from NSA's CNSA 2.0 and Quantum Computing FAQ (Ver. 2.2,
+October 2026):
+
+- **Key establishment, 2030-12-31.** NSA expects encryption to be quantum
+  resistant by default by the end of 2030.
+- **Everything else, 2031-12-31.** From the end of 2031, CNSA 2.0 algorithms
+  are mandated.
+
+The hybrid rating follows NSA advisory PP-26-4956 (December 2026), which allows
+hybrid key exchange per RFC 10024 in the interim. It applies to
+`SecP384r1MLKEM1024` and `mlkem1024nistp384-sha384`; the CNSA 2.0 drafts
+themselves require ML-KEM-1024 alone. The profile is stricter than CNSS Policy
+15 in two places, because it follows the TLS and SSH profiles:
+
+- RSA must be exactly 3072 or 4096 bits. CNSS Policy 15 sets only a 3072-bit
+  minimum, but RFC 9212 tells clients to reject any other size.
+- In TLS, the DH groups must be ffdhe3072 or ffdhe4096.
+
+A server that also offers non-CNSA algorithms to other clients is rated
+forbidden, just as any other offered algorithm is rated. CNSA compliance is
+judged per connection, so such a server can still complete CNSA-compliant
+connections with CNSA clients.
 
 ## Limitations
 
@@ -101,7 +169,10 @@ Edit the file and rebuild to change the built-in policy, or pass `-policy`.
 - **SMTP checks make many connections.** Each probe is a separate SMTP session
   (about 100 per server), which can trigger rate limits.
 - **SMTP is the only STARTTLS protocol.**
-- **ML-DSA SSH host key names are not in the policy yet.** They are reported
-  as unrated.
-- **CNSA 2.0 is not included.** NSA CNSA 2.0 and SP 800-52 are not encoded;
-  TLS 1.0 and 1.1 are forbidden by local policy instead.
+- **ML-DSA-44 and ML-DSA-65 SSH host key names are not listed.** Only
+  `ssh-mldsa-87`, named by the CNSA SSH draft, is listed. Other ML-DSA names
+  are reported as unrated under `nist`.
+- **SP 800-52 is not encoded.** TLS 1.0 and 1.1 are forbidden by local policy
+  instead.
+- **Only the chain is checked.** Certificate extensions, validity dates and
+  revocation are not.

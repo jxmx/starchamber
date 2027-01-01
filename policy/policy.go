@@ -9,13 +9,78 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
 )
 
 //go:embed nist-transitions-2026-12-30.toml
-var defaultPolicy []byte
+var nistPolicy []byte
+
+//go:embed cnsa-2.0.toml
+var cnsa2Policy []byte
+
+// DefaultProfile is the profile used when none is named.
+const DefaultProfile = "nist"
+
+// profiles are the policies compiled into the binary, by short name.
+var profiles = map[string][]byte{
+	"nist":  nistPolicy,
+	"cnsa2": cnsa2Policy,
+}
+
+// ProfileNames lists the built-in profiles.
+func ProfileNames() []string {
+	names := make([]string, 0, len(profiles))
+	for n := range profiles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+var (
+	knownOnce  sync.Once
+	knownNames map[string]map[int64]string
+)
+
+// KnownName names a numeric code (a TLS group or signature scheme) from any
+// built-in profile's table at path (e.g. "tls.groups"), so that a code the
+// active policy does not list can still be shown by name.
+func KnownName(path string, code int64) (string, bool) {
+	knownOnce.Do(func() {
+		knownNames = map[string]map[int64]string{}
+		for _, data := range profiles {
+			p, err := Load(data)
+			if err != nil {
+				continue
+			}
+			for tpath, t := range p.Tables() {
+				for name, id := range t {
+					if id.Code == 0 {
+						continue
+					}
+					if knownNames[tpath] == nil {
+						knownNames[tpath] = map[int64]string{}
+					}
+					knownNames[tpath][id.Code] = name
+				}
+			}
+		}
+	})
+	name, ok := knownNames[path][code]
+	return name, ok
+}
+
+// Profile loads a built-in policy by its short name (see ProfileNames).
+func Profile(name string) (*Policy, error) {
+	data, ok := profiles[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown profile %q (have %s)", name, strings.Join(ProfileNames(), ", "))
+	}
+	return Load(data)
+}
 
 // Status values with special meaning to the program.
 const (
@@ -35,10 +100,27 @@ type Step struct {
 type Primitive struct {
 	Schedule string `toml:"schedule"`
 	Basis    string `toml:"basis"`
-	NIST     string `toml:"nist"`
+	NIST     string `toml:"nist"`   // the NIST catalog row
+	Source   string `toml:"source"` // other documents the row comes from
 	Note     string `toml:"note"`
 	MinBits  int    `toml:"min_bits"`
 	BelowMin string `toml:"below_min"`
+	MaxBits  int    `toml:"max_bits"`
+	AboveMax string `toml:"above_max"`
+}
+
+// outOfRange reports the status for a key or group size outside the
+// primitive's limits, or "" when bits is within them (or unknown).
+func (pr Primitive) outOfRange(bits int) string {
+	switch {
+	case bits <= 0:
+		return ""
+	case pr.MinBits > 0 && bits < pr.MinBits:
+		return pr.BelowMin
+	case pr.MaxBits > 0 && bits > pr.MaxBits:
+		return pr.AboveMax
+	}
+	return ""
 }
 
 // Ident is a protocol identifier (a cipher suite, group, SSH algorithm name...).
@@ -85,6 +167,7 @@ type Policy struct {
 		NISTDatasetSHA256  string            `toml:"nist_dataset_sha256"`
 		Created            time.Time         `toml:"created"`
 		Severity           []string          `toml:"severity"`
+		Unlisted           string            `toml:"unlisted"`
 		ReportAs           map[string]string `toml:"report_as"`
 		StatusDefinitions  map[string]string `toml:"status_definitions"`
 	} `toml:"meta"`
@@ -120,8 +203,8 @@ type Policy struct {
 	} `toml:"ssh"`
 }
 
-// Default returns the policy compiled into the binary.
-func Default() (*Policy, error) { return Load(defaultPolicy) }
+// Default returns the default built-in profile.
+func Default() (*Policy, error) { return Profile(DefaultProfile) }
 
 // LoadFile reads a policy from disk.
 func LoadFile(path string) (*Policy, error) {
@@ -186,6 +269,9 @@ func (p *Policy) validate() error {
 			bad("meta.severity must include %q", s)
 		}
 	}
+	if p.Meta.Unlisted != "" && !slices.Contains(p.Meta.Severity, p.Meta.Unlisted) {
+		bad("meta.unlisted: unknown status %q", p.Meta.Unlisted)
+	}
 	for _, s := range p.Meta.Severity {
 		if p.Meta.ReportAs[s] == "" {
 			bad("meta.report_as has no entry for %q", s)
@@ -220,14 +306,23 @@ func (p *Policy) validate() error {
 		if _, ok := p.Schedules[pr.Schedule]; !ok {
 			bad("primitive %s: unknown schedule %q", name, pr.Schedule)
 		}
-		if !slices.Contains([]string{"nist", "derived", "local"}, pr.Basis) {
-			bad("primitive %s: basis must be nist, derived or local", name)
+		if !slices.Contains([]string{"nist", "cnsa", "derived", "local"}, pr.Basis) {
+			bad("primitive %s: basis must be nist, cnsa, derived or local", name)
 		}
 		if pr.BelowMin != "" && !slices.Contains(p.Meta.Severity, pr.BelowMin) {
 			bad("primitive %s: unknown below_min status %q", name, pr.BelowMin)
 		}
 		if (pr.MinBits == 0) != (pr.BelowMin == "") {
 			bad("primitive %s: min_bits and below_min go together", name)
+		}
+		if pr.AboveMax != "" && !slices.Contains(p.Meta.Severity, pr.AboveMax) {
+			bad("primitive %s: unknown above_max status %q", name, pr.AboveMax)
+		}
+		if (pr.MaxBits == 0) != (pr.AboveMax == "") {
+			bad("primitive %s: max_bits and above_max go together", name)
+		}
+		if pr.MaxBits > 0 && pr.MaxBits < pr.MinBits {
+			bad("primitive %s: max_bits is below min_bits", name)
 		}
 	}
 	for path, t := range p.Tables() {
@@ -300,14 +395,14 @@ func (p *Policy) Category(status string) string {
 }
 
 // PrimitiveStatus rates one primitive on a date. bits is the key or group size
-// when known (0 if not), checked against the primitive's min_bits.
+// when known (0 if not), checked against the primitive's min_bits and max_bits.
 func (p *Policy) PrimitiveStatus(name string, on time.Time, bits int) (string, error) {
 	pr, ok := p.Primitives[name]
 	if !ok {
 		return "", fmt.Errorf("unknown primitive %q", name)
 	}
-	if pr.MinBits > 0 && bits > 0 && bits < pr.MinBits {
-		return pr.BelowMin, nil
+	if st := pr.outOfRange(bits); st != "" {
+		return st, nil
 	}
 	day := on.Format(time.DateOnly)
 	steps := p.Schedules[pr.Schedule]
@@ -342,7 +437,7 @@ func (p *Policy) Rate(id Ident, on time.Time, bits int, extra []string, subst ma
 	var dates []string
 	for _, u := range uses {
 		pr, ok := p.Primitives[u]
-		if !ok || (pr.MinBits > 0 && bits > 0 && bits < pr.MinBits) {
+		if !ok || pr.outOfRange(bits) != "" {
 			continue
 		}
 		for _, st := range p.Schedules[pr.Schedule] {
@@ -370,18 +465,28 @@ func (p *Policy) rateAt(uses []string, on time.Time, bits int) Rating {
 	r := Rating{Status: Acceptable}
 	for _, u := range uses {
 		st, err := p.PrimitiveStatus(u, on, bits)
-		if err != nil {
-			st = NotCovered
-		}
 		pr := p.Primitives[u]
-		r.Components = append(r.Components, Component{Primitive: u, Status: st, Basis: pr.Basis, Note: pr.Note})
+		note := pr.Note
+		if err != nil {
+			// Not a primitive of this policy: a placeholder such as "curve P-256"
+			// for something the policy does not list.
+			st, note = p.Unlisted().Status, "not listed in the policy"
+		}
+		r.Components = append(r.Components, Component{Primitive: u, Status: st, Basis: pr.Basis, Note: note})
 		r.Status = p.Worse(r.Status, st)
 	}
 	return r
 }
 
-// Unlisted is the rating for an identifier the policy does not list.
-func (p *Policy) Unlisted() Rating { return Rating{Status: NotCovered} }
+// Unlisted is the rating for an identifier the policy does not list: not
+// covered, unless the policy (meta.unlisted) says otherwise. A closed list such
+// as CNSA forbids everything it does not name.
+func (p *Policy) Unlisted() Rating {
+	if p.Meta.Unlisted != "" {
+		return Rating{Status: p.Meta.Unlisted}
+	}
+	return Rating{Status: NotCovered}
+}
 
 // SplitTLS12Suite splits an IANA TLS 1.2-style cipher suite name into its key
 // exchange, cipher and MAC tokens, as described in the policy file.

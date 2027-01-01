@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"starchamber/internal/chain"
 	"starchamber/policy"
 )
 
@@ -21,6 +22,7 @@ type Finding struct {
 	Score      *float64           `json:"score,omitempty"` // 0 good .. 1 bad; absent if unrated
 	Next       *policy.Change     `json:"next_change,omitempty"`
 	Components []policy.Component `json:"components,omitempty"`
+	Unlisted   bool               `json:"unlisted,omitempty"` // the policy does not name it
 }
 
 func (f *Finding) score() float64 {
@@ -41,6 +43,10 @@ type Report struct {
 	Findings []Finding `json:"findings"`
 	Notes    []string  `json:"notes,omitempty"`
 	Data     any       `json:"probe_data,omitempty"`
+
+	// FetchIssuers, when set, fetches certificates the server did not send
+	// from their caIssuers URLs, to rate the chain up to the root.
+	FetchIssuers chain.Fetcher `json:"-"`
 
 	pol *policy.Policy
 	on  time.Time
@@ -70,6 +76,12 @@ func (r *Report) Add(section, name, detail string, rating policy.Rating) {
 	r.Category = r.pol.Category(r.Status)
 }
 
+// AddUnlisted records an identifier the policy does not list.
+func (r *Report) AddUnlisted(section, name, detail string) {
+	r.Add(section, name, detail, r.pol.Unlisted())
+	r.Findings[len(r.Findings)-1].Unlisted = true
+}
+
 // Rate looks an identifier up in a table and records the finding. A missing
 // identifier is recorded as not covered.
 func (r *Report) Rate(section string, table policy.Table, name, detail string, bits int, extra []string, subst map[string][]string) {
@@ -80,7 +92,7 @@ func (r *Report) Rate(section string, table policy.Table, name, detail string, b
 func (r *Report) RateAs(section, display string, table policy.Table, key, detail string, bits int, extra []string, subst map[string][]string) {
 	id, ok := table[key]
 	if !ok {
-		r.Add(section, display, detail, r.pol.Unlisted())
+		r.AddUnlisted(section, display, detail)
 		return
 	}
 	if detail == "" {
@@ -146,7 +158,7 @@ func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
 				continue
 			}
 			text := c.Primitive + ": " + pal.Paint(c.Status, componentScore(r.pol, c.Status))
-			if c.Basis != "" && c.Basis != "nist" {
+			if c.Basis != "" && c.Basis != "nist" && c.Basis != "cnsa" {
 				text += " [" + c.Basis + "]"
 			}
 			if verbose && c.Note != "" {
@@ -154,7 +166,7 @@ func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
 			}
 			fmt.Fprintf(w, "              - %s\n", text)
 		}
-		if f.Status == policy.NotCovered && len(f.Components) == 0 {
+		if f.Unlisted {
 			fmt.Fprintf(w, "              - not listed in the policy\n")
 		}
 	}

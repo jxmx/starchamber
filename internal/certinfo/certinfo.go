@@ -22,7 +22,14 @@ type Info struct {
 	Curve   string `json:"curve,omitempty"`          // ECDSA curve name, as in x509.ecdsa_curves
 	SigAlg  string `json:"signature_algorithm"`      // policy x509.signature_algorithms name
 	SigHash string `json:"signature_hash,omitempty"` // hash primitive for RSASSA-PSS
+
+	// CAIssuers are the Authority Information Access URLs for the issuer's certificate.
+	CAIssuers []string `json:"ca_issuers,omitempty"`
 }
+
+// SelfIssued reports whether the subject and issuer names are the same, as for
+// a root CA.
+func (i *Info) SelfIssued() bool { return i.Subject == i.Issuer }
 
 // KeyLabel is a short human description of the key.
 func (i *Info) KeyLabel() string {
@@ -91,6 +98,9 @@ var keyTypes = map[string]string{
 	"2.16.840.1.101.3.4.3.17": "ML-DSA-44",
 	"2.16.840.1.101.3.4.3.18": "ML-DSA-65",
 	"2.16.840.1.101.3.4.3.19": "ML-DSA-87",
+	"2.16.840.1.101.3.4.4.1":  "ML-KEM-512",
+	"2.16.840.1.101.3.4.4.2":  "ML-KEM-768",
+	"2.16.840.1.101.3.4.4.3":  "ML-KEM-1024",
 }
 
 // Curve OIDs. NIST curve OIDs match the NIST transition catalog.
@@ -185,7 +195,45 @@ func Parse(der []byte) (*Info, error) {
 			info.KeyBits = params.P.BitLen()
 		}
 	}
+	info.CAIssuers = caIssuers(c.TBS.Extensions.Bytes)
 	return info, nil
+}
+
+var (
+	oidAIA       = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 1}
+	oidCAIssuers = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 2}
+)
+
+// caIssuers returns the caIssuers URIs of the Authority Information Access
+// extension (RFC 5280 4.2.2.1).
+func caIssuers(exts []byte) []string {
+	var list []pkix.Extension
+	if len(exts) == 0 {
+		return nil
+	}
+	if _, err := asn1.Unmarshal(exts, &list); err != nil {
+		return nil
+	}
+	var urls []string
+	for _, e := range list {
+		if !e.Id.Equal(oidAIA) {
+			continue
+		}
+		var ads []struct {
+			Method   asn1.ObjectIdentifier
+			Location asn1.RawValue
+		}
+		if _, err := asn1.Unmarshal(e.Value, &ads); err != nil {
+			return nil
+		}
+		for _, ad := range ads {
+			// GeneralName uniformResourceIdentifier: [6] IA5String.
+			if ad.Method.Equal(oidCAIssuers) && ad.Location.Class == asn1.ClassContextSpecific && ad.Location.Tag == 6 {
+				urls = append(urls, string(ad.Location.Bytes))
+			}
+		}
+	}
+	return urls
 }
 
 func name(der []byte) string {

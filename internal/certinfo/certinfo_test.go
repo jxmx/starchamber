@@ -55,3 +55,30 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestCAIssuers(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "leaf.test"},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+		OCSPServer:            []string{"http://ocsp.test/"},
+		IssuingCertificateURL: []string{"http://ca.test/ca.crt", "http://ca.test/ca.p7c"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := Parse(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.CAIssuers) != 2 || info.CAIssuers[0] != "http://ca.test/ca.crt" || info.CAIssuers[1] != "http://ca.test/ca.p7c" {
+		t.Errorf("CAIssuers = %q", info.CAIssuers)
+	}
+	if !info.SelfIssued() {
+		t.Error("SelfIssued = false for a self-signed certificate")
+	}
+	if none, _ := Parse(selfSigned(t, key, x509.ECDSAWithSHA256)); len(none.CAIssuers) != 0 {
+		t.Errorf("CAIssuers = %q, want none", none.CAIssuers)
+	}
+}
