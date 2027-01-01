@@ -14,7 +14,8 @@ import (
 // PolicyList prints every identifier in the policy for a date, grouped by
 // category and by the next scheduled change, colored from good to bad. With
 // asJSON it writes {table: {category: [names]}}.
-func PolicyList(w io.Writer, pol *policy.Policy, on time.Time, asJSON bool, pal Palette) error {
+func PolicyList(out io.Writer, pol *policy.Policy, on time.Time, asJSON bool, pal Palette) error {
+	w := &errorWriter{out: out}
 	tables := pol.Tables()
 	paths := make([]string, 0, len(tables))
 	for p, t := range tables {
@@ -96,5 +97,5 @@ func PolicyList(w io.Writer, pol *policy.Policy, on time.Time, asJSON bool, pal 
 	if pal.Enabled() {
 		fmt.Fprintf(w, "Scale: good %s bad   %s\n", pal.Bar(24), pal.Paint("unrated", -1))
 	}
-	return nil
+	return w.err
 }

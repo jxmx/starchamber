@@ -86,30 +86,37 @@ starchamber tls -profile cnsa2 -fetch-issuers example.com
 | `-version` | Print the version and the built-in policies, then exit. |
 
 Exit status: `0` if nothing is worse than permitted, `1` if anything is
-deprecated, `2` if anything is forbidden, `3` on error.
+deprecated, `2` if anything is forbidden, `3` on error, including a server that
+accepts no TLS version. Unrated items do not change the status, but they never
+hide a deprecated or forbidden one.
 
 ## What is checked
 
 - **TLS and STARTTLS**
   - Protocol versions, SSLv2 through TLS 1.3.
-  - Every IANA-registered cipher suite.
+  - Every IANA-registered cipher suite, for TLS 1.2 and 1.3. Older versions are
+    detected, not enumerated.
   - Key exchange groups for TLS 1.2 and 1.3, including the ML-KEM groups and hybrids.
   - TLS 1.2 DHE primes, matched against the RFC 3526 and RFC 7919 groups.
   - Signature schemes for TLS 1.2 and TLS 1.3.
   - Every certificate in the chain, from the leaf to the root: each one's key,
     and its signature rated with the issuer's key (RSA size, ECDSA curve).
-    The chain is put in order by subject and issuer names, so the order the
-    server sends it in does not matter.
+    The chain is put in order by names and by which key verifies each
+    signature, so the order the server sends it in does not matter. When the
+    tool cannot verify a signature (such as ML-DSA), the issuer is matched by
+    name and the report says so. This is not trust validation.
 - **HTTP/3**
   - The same TLS 1.3 checks, carried over QUIC version 1 on UDP. The QUIC
     endpoint often runs on a different TLS stack from the TCP one, so it can
     offer different groups or serve a different certificate: check both.
 - **SSH**
   - Key exchange, host key, cipher and MAC lists.
-  - The RSA host key size.
-  - The primes served for `diffie-hellman-group-exchange-*`.
+  - The RSA host key size, for each RSA algorithm, including OpenSSH host
+    certificates.
+  - The primes served for each `diffie-hellman-group-exchange-*` method.
 
-Each item's rating is the worst rating among the algorithms it uses.
+Each item's rating is the worst rating among the algorithms it uses. An item
+whose rating depends on a key size the tool could not read is unrated.
 
 ## Colors
 
@@ -152,7 +159,8 @@ last certificate sent is then signed by a key the tool does not have, so that
 signature is rated by its algorithm and hash only, and a note says so. With
 `-fetch-issuers` the tool downloads the missing issuers from each
 certificate's Authority Information Access caIssuers URL (DER, PEM, or a
-PKCS #7 `.p7c` bundle; `http` and `https` only, at most 5 per chain) until it
+PKCS #7 `.p7c` bundle; `http` and `https` only, at most 5 fetches per chain, not
+counting redirects) until it
 reaches a self-signed root. This makes extra HTTP requests to the CA's
 servers, so it is off by default.
 

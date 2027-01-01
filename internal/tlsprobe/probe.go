@@ -29,19 +29,26 @@ type Options struct {
 	Log        func(format string, args ...any)
 }
 
+// SignatureObservation binds an observed scheme to the leaf from its exchange.
+type SignatureObservation struct {
+	Version, Scheme uint16
+	Leaf            []byte
+}
+
 // Results is everything the probe learned.
 type Results struct {
-	Versions     []uint16   `json:"versions"`
-	TLS13Suites  []uint16   `json:"tls13_suites,omitempty"`
-	TLS13Groups  []uint16   `json:"tls13_groups,omitempty"`
-	TLS12Suites  []uint16   `json:"tls12_suites,omitempty"`
-	TLS12Groups  []uint16   `json:"tls12_groups,omitempty"`
-	TLS12SigAlgs []uint16   `json:"tls12_signature_schemes,omitempty"`
-	TLS13SigAlgs []uint16   `json:"tls13_signature_schemes,omitempty"`
-	DHPrimes     []*big.Int `json:"-"`
-	CertChains   [][][]byte `json:"-"`
-	Notes        []string   `json:"notes,omitempty"`
-	Probes       int        `json:"probes"`
+	SignatureObservations []SignatureObservation `json:"-"`
+	Versions              []uint16               `json:"versions"`
+	TLS13Suites           []uint16               `json:"tls13_suites,omitempty"`
+	TLS13Groups           []uint16               `json:"tls13_groups,omitempty"`
+	TLS12Suites           []uint16               `json:"tls12_suites,omitempty"`
+	TLS12Groups           []uint16               `json:"tls12_groups,omitempty"`
+	TLS12SigAlgs          []uint16               `json:"tls12_signature_schemes,omitempty"`
+	TLS13SigAlgs          []uint16               `json:"tls13_signature_schemes,omitempty"`
+	DHPrimes              []*big.Int             `json:"-"`
+	CertChains            [][][]byte             `json:"-"`
+	Notes                 []string               `json:"notes,omitempty"`
+	Probes                int                    `json:"probes"`
 }
 
 // Prober runs the probes against one server.
@@ -84,7 +91,7 @@ func (p *Prober) send(h *clientHello) (*response, error) {
 	p.res.Probes++
 	if p.quicAddr != "" {
 		resp, _, err := p.quicExchange(h, nil, 0)
-		if errors.Is(err, errNoQUICResponse) {
+		if errors.Is(err, errNoQUICResponse) || errors.Is(err, errBadServerHello) {
 			p.opt.Log("probe: %v", err)
 			return &response{alert: -1, closed: true}, nil
 		}
@@ -207,8 +214,10 @@ func (p *Prober) runQUIC() (*Results, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !resp.accepted() || resp.hello.version != VersionTLS13 {
+	if !resp.accepted() || resp.hello.version != VersionTLS13 || !slices.Contains(tls13Suites(), resp.hello.suite) {
 		switch {
+		case resp.accepted():
+			p.note("the server answered the QUIC handshake with a version or cipher suite that was not offered")
 		case resp.alert == 120:
 			p.note("the server refused the QUIC handshake: it does not support ALPN %s", strings.Join(p.opt.ALPN, ", "))
 		case resp.alert >= 0:
@@ -257,7 +266,7 @@ func (p *Prober) versions() error {
 	if err != nil {
 		return err
 	}
-	if resp.accepted() && resp.hello.version == VersionTLS13 {
+	if resp.accepted() && resp.hello.version == VersionTLS13 && slices.Contains(tls13Suites(), resp.hello.suite) {
 		p.res.Versions = append(p.res.Versions, VersionTLS13)
 	}
 	return nil
@@ -275,8 +284,8 @@ func (p *Prober) legacyVersion(v uint16) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if resp.accepted() {
-			return resp.hello.version == v, nil
+		if resp.accepted() && resp.hello.version == v && slices.Contains(chunk, resp.hello.suite) {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -375,10 +384,26 @@ func (p *Prober) record(resp *response) *keyExchange {
 	if kx.group != 0 && !slices.Contains(p.res.TLS12Groups, kx.group) {
 		p.res.TLS12Groups = append(p.res.TLS12Groups, kx.group)
 	}
-	if kx.hasSig && !slices.Contains(p.res.TLS12SigAlgs, kx.sigAlg) {
-		p.res.TLS12SigAlgs = append(p.res.TLS12SigAlgs, kx.sigAlg)
+	if kx.hasSig {
+		p.addSignature(VersionTLS12, kx.sigAlg, resp.certificates)
+		if !slices.Contains(p.res.TLS12SigAlgs, kx.sigAlg) {
+			p.res.TLS12SigAlgs = append(p.res.TLS12SigAlgs, kx.sigAlg)
+		}
 	}
 	return kx
+}
+
+func (p *Prober) addSignature(version, scheme uint16, chain [][]byte) {
+	var leaf []byte
+	if len(chain) > 0 {
+		leaf = chain[0]
+	}
+	for _, o := range p.res.SignatureObservations {
+		if o.Version == version && o.Scheme == scheme && slices.Equal(o.Leaf, leaf) {
+			return
+		}
+	}
+	p.res.SignatureObservations = append(p.res.SignatureObservations, SignatureObservation{Version: version, Scheme: scheme, Leaf: slices.Clone(leaf)})
 }
 
 func (p *Prober) addPrime(prime *big.Int) {
@@ -392,7 +417,7 @@ func (p *Prober) addPrime(prime *big.Int) {
 
 func (p *Prober) addChain(chain [][]byte) {
 	for _, c := range p.res.CertChains {
-		if len(c) > 0 && string(c[0]) == string(chain[0]) {
+		if slices.EqualFunc(c, chain, func(a, b []byte) bool { return string(a) == string(b) }) {
 			return
 		}
 	}
@@ -455,8 +480,23 @@ func (p *Prober) enumTLS12() error {
 		}
 	}
 
-	// DHE: the prime a client gets when it does not offer ffdhe groups.
+	// Observe each offered finite-field choice independently; also preserve
+	// the default prime when a client does not offer an FFDHE group.
 	if len(dhe) > 0 {
+		for _, group := range p.opt.Groups {
+			if group < 256 || group > 511 {
+				continue
+			}
+			h := base
+			h.suites, h.groups = dhe, []uint16{group}
+			resp, err := p.send(&h)
+			if err != nil {
+				return err
+			}
+			if resp.accepted() && resp.hello.version == VersionTLS12 && slices.Contains(dhe, resp.hello.suite) {
+				p.record(resp)
+			}
+		}
 		h := base
 		h.suites, h.groups = dhe, p.ecGroups()
 		resp, err := p.send(&h)
@@ -541,6 +581,7 @@ func (p *Prober) tls13Details() {
 			break
 		}
 		p.res.TLS13SigAlgs = append(p.res.TLS13SigAlgs, r.sigAlg)
+		p.addSignature(VersionTLS13, r.sigAlg, r.chain)
 		offer = slices.DeleteFunc(offer, func(a uint16) bool { return a == r.sigAlg })
 	}
 	if len(p.res.TLS13SigAlgs) == 0 {

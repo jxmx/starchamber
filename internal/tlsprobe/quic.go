@@ -43,7 +43,10 @@ var initialSaltV1 = []byte{
 	0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a,
 }
 
-var errNoQUICResponse = errors.New("no QUIC response")
+var (
+	errNoQUICResponse = errors.New("no QUIC response")
+	errBadServerHello = errors.New("malformed ServerHello over QUIC")
+)
 
 func appendVarint(b []byte, v uint64) []byte {
 	switch {
@@ -667,7 +670,7 @@ func (p *Prober) quicExchange(h *clientHello, ks *keyShare, suite uint16) (*resp
 			}
 			sh, err := parseServerHello(msg[4:])
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, fmt.Errorf("%w: %v", errBadServerHello, err)
 			}
 			resp.hello, shMsg = sh, slices.Clone(msg)
 			if ks == nil || sh.hrr || sh.version != VersionTLS13 || sh.suite != suite || len(sh.share) == 0 {

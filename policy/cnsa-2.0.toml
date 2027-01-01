@@ -56,7 +56,10 @@
 #     exchange per RFC 10024 in the interim, and its key establishment is quantum
 #     resistant, so it is transitional until the 2031-12-31 CNSA 2.0 mandate.
 #
-# File format: as in nist-transitions-2026-12-30.toml. basis = "cnsa" means the row comes
+# File format: as in nist-transitions-2026-12-30.toml. Discrete permitted
+# key/group sizes use allowed_bits with an outside_allowed status; the interval
+# bounds and their statuses remain explicit for shorter/larger values.
+# basis = "cnsa" means the row comes
 # directly from the documents above (`source` names them).
 
 [meta]
@@ -112,9 +115,9 @@ sha512 = { schedule = "cnsa2", basis = "cnsa", source = "CNSA 2.0 (SHA-384/512);
 tls12 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "TLS draft 1, 5, 6; RFC 9151", note = "A TLS 1.2 connection cannot be CNSA 2.0 compliant and cannot use ML-KEM, so it ends with CNSA 1.0 key establishment. Until then it must follow RFC 9151. PP-26-4956: 'Where TLS 1.3 is not possible, ensure use of TLS 1.2 and follow CNSA suite 1.0 guidelines.'" }
 ecdh-p384 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 5.1, RFC 9212 5", note = "CNSA 1.0: ECDH on P-384 only." }
 ecdsa-p384 = { schedule = "cnsa1-transition", basis = "cnsa", source = "RFC 9151 5.2, RFC 9212 5", note = "CNSA 1.0: ECDSA on P-384 only." }
-ffdh-3072-4096 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 5.3, RFC 9212 5", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", note = "CNSA 1.0: 3072- or 4096-bit groups only (ffdhe3072/ffdhe4096 in TLS, groups 15/16 in SSH)." }
-rsa-sign = { schedule = "cnsa1-transition", basis = "cnsa", source = "RFC 9151 5.2, RFC 9212 7.1", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", note = "CNSA 1.0: the modulus must be 3072 or 4096 bits." }
-rsa-kt = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 4.1, 6", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", note = "TLS 1.2 RSA key transport with a 3072- or 4096-bit modulus. The certificate key is rated separately." }
+ffdh-3072-4096 = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 5.3, RFC 9212 5", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", allowed_bits = [3072, 4096], outside_allowed = "not_approved", note = "CNSA 1.0: 3072- or 4096-bit groups only (ffdhe3072/ffdhe4096 in TLS, groups 15/16 in SSH)." }
+rsa-sign = { schedule = "cnsa1-transition", basis = "cnsa", source = "RFC 9151 5.2, RFC 9212 7.1", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", allowed_bits = [3072, 4096], outside_allowed = "not_approved", note = "CNSA 1.0: the modulus must be 3072 or 4096 bits." }
+rsa-kt = { schedule = "cnsa1-kex-transition", basis = "cnsa", source = "RFC 9151 4.1, 6", min_bits = 3072, below_min = "not_approved", max_bits = 4096, above_max = "not_approved", allowed_bits = [3072, 4096], outside_allowed = "not_approved", note = "TLS 1.2 RSA key transport with a 3072- or 4096-bit modulus. The certificate key is rated separately." }
 hybrid-mlkem1024-p384 = { schedule = "cnsa1-transition", basis = "derived", source = "PP-26-4956 (RFC 10024 hybrids); FAQ v2.2 Hybrids; TLS draft 7.2, SSH draft 5.2", note = "Not in the CNSA 2.0 drafts, which require ML-KEM-1024 alone. NSA allows hybrid key exchange per RFC 10024 in the interim; its ML-KEM-1024 input makes key establishment quantum resistant, so it lasts until CNSA 2.0 is mandated." }
 
 # ---------------------------------------------------------------------------

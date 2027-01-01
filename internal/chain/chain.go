@@ -5,6 +5,8 @@ package chain
 
 import (
 	"bytes"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
@@ -49,7 +51,7 @@ func Build(sent [][]byte) (path, unused []*Cert, errs []error) {
 	on := map[string]bool{certs[0].SHA256: true}
 	for {
 		top := path[len(path)-1]
-		if top.SelfIssued() {
+		if top.SelfSigned() {
 			break
 		}
 		next := issuerOf(top, certs, on)
@@ -68,23 +70,93 @@ func Build(sent [][]byte) (path, unused []*Cert, errs []error) {
 	return path, unused, errs
 }
 
+// SignatureRelation says whether one certificate's key signed another. It is
+// not trust or path validation.
+type SignatureRelation int
+
+const (
+	SignatureUnknown  SignatureRelation = iota // this program cannot check it
+	SignatureMismatch                          // the key did not sign it
+	SignatureVerified
+)
+
+// Relation checks child's signature with issuer's key. Algorithms and key
+// sizes that crypto/x509 does not verify (ML-DSA, brainpool, RSA under 1024
+// bits) are unknown unless the key identifiers contradict each other: they
+// say nothing against the issuer, and its key must still be rated.
+func Relation(child, issuer *Cert) SignatureRelation {
+	c, err := x509.ParseCertificate(child.DER)
+	if err != nil {
+		return SignatureUnknown
+	}
+	p, err := x509.ParseCertificate(issuer.DER)
+	if err != nil {
+		return SignatureUnknown
+	}
+	unchecked := SignatureUnknown
+	if len(c.AuthorityKeyId) > 0 && len(p.SubjectKeyId) > 0 && !bytes.Equal(c.AuthorityKeyId, p.SubjectKeyId) {
+		unchecked = SignatureMismatch
+	}
+	if p.PublicKey == nil {
+		return unchecked
+	}
+	if k, ok := p.PublicKey.(*rsa.PublicKey); ok && k.N.BitLen() < 1024 {
+		return unchecked // crypto/rsa refuses such keys
+	}
+	err = p.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature)
+	var insecure x509.InsecureAlgorithmError
+	switch {
+	case err == nil:
+		return SignatureVerified
+	case errors.Is(err, x509.ErrUnsupportedAlgorithm) || errors.As(err, &insecure):
+		return unchecked
+	}
+	return SignatureMismatch
+}
+
+// SelfSigned reports whether the certificate is a root: self-issued, and not
+// shown to be signed by another key, as a CA's key rollover certificate is.
+func (c *Cert) SelfSigned() bool { return c.SelfIssued() && Relation(c, c) != SignatureMismatch }
+
 // issuerOf finds c's issuer among certs, skipping those already on the path.
-// A self-issued candidate (a root) is preferred only if nothing else matches,
-// so that a cross-signed intermediate is followed first.
+// It prefers a certificate whose key verifiably signed c. Failing that it
+// accepts the only same-name candidate whose signature cannot be checked.
 func issuerOf(c *Cert, certs []*Cert, on map[string]bool) *Cert {
-	var root *Cert
+	var verified, unknown *Cert
+	unknownCount := 0
 	for _, cand := range certs {
 		if on[cand.SHA256] || cand.Subject != c.Issuer {
 			continue
 		}
-		if !cand.SelfIssued() {
-			return cand
-		}
-		if root == nil {
-			root = cand
+		switch Relation(c, cand) {
+		case SignatureVerified:
+			if verified == nil || preferredIssuer(cand, verified) {
+				verified = cand
+			}
+		case SignatureUnknown:
+			if unknown == nil || cand.SHA256 != unknown.SHA256 {
+				unknownCount++
+			}
+			unknown = cand
 		}
 	}
-	return root
+	if verified != nil {
+		return verified
+	}
+	if unknownCount == 1 {
+		return unknown
+	}
+	return nil
+}
+
+// preferredIssuer chooses between two certificates for the same signing key:
+// a cross-signed one over a root, because its own issuer can be followed.
+func preferredIssuer(a, b *Cert) bool {
+	aRoot, bRoot := a.SelfSigned(), b.SelfSigned()
+	if aRoot != bRoot {
+		return !aRoot
+	}
+	return a.SHA256 < b.SHA256
 }
 
 // Complete extends a path whose top certificate is not self-issued, by
@@ -99,9 +171,10 @@ func Complete(path []*Cert, fetch Fetcher, limit int) ([]*Cert, []string) {
 	for _, c := range path {
 		on[c.SHA256] = true
 	}
+	requests := 0
 	for range limit {
 		top := path[len(path)-1]
-		if top.SelfIssued() {
+		if top.SelfSigned() {
 			break
 		}
 		if len(top.CAIssuers) == 0 {
@@ -110,6 +183,11 @@ func Complete(path []*Cert, fetch Fetcher, limit int) ([]*Cert, []string) {
 		}
 		var found *Cert
 		for _, url := range top.CAIssuers {
+			if requests >= limit {
+				notes = append(notes, fmt.Sprintf("issuer request budget exhausted after %d attempts", requests))
+				return path, notes
+			}
+			requests++
 			ders, err := fetch(url)
 			if err != nil {
 				notes = append(notes, fmt.Sprintf("fetching issuer of %s from %s: %v", top.Subject, url, err))
@@ -152,9 +230,12 @@ func HTTPFetcher(timeout time.Duration) Fetcher {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("HTTP %s", resp.Status)
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 		if err != nil {
 			return nil, err
+		}
+		if len(data) > 1<<20 {
+			return nil, errors.New("issuer response exceeds 1 MiB; no partial inventory returned")
 		}
 		return Decode(data)
 	}
@@ -163,6 +244,9 @@ func HTTPFetcher(timeout time.Duration) Fetcher {
 // Decode reads certificates published as DER, PEM, or a certs-only PKCS #7
 // bundle (.p7c), in DER or PEM.
 func Decode(data []byte) ([][]byte, error) {
+	if _, err := certinfo.Parse(data); err == nil {
+		return [][]byte{data}, nil
+	}
 	if bytes.Contains(data, []byte("-----BEGIN ")) {
 		var out [][]byte
 		for {
@@ -186,9 +270,6 @@ func Decode(data []byte) ([][]byte, error) {
 			return nil, errors.New("no certificates in PEM data")
 		}
 		return out, nil
-	}
-	if _, err := certinfo.Parse(data); err == nil {
-		return [][]byte{data}, nil
 	}
 	return pkcs7Certs(data)
 }

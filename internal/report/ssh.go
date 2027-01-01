@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"starchamber/internal/sshprobe"
+	"starchamber/policy"
 )
 
 // SSH rates the results of an SSH probe.
@@ -13,8 +14,8 @@ func (r *Report) SSH(res *sshprobe.Results) {
 	pol := r.pol
 	r.Note("server banner: %s", res.Banner)
 
-	gexSubst, gexBits, gexDetail := gexRating(res.GEXPrimes)
 	for _, name := range res.Kex {
+		gexSubst, gexBits, gexDetail := gexRating(gexForMethod(res, name))
 		if slices.Contains(pol.SSH.Ignore, name) {
 			continue
 		}
@@ -32,8 +33,27 @@ func (r *Report) SSH(res *sshprobe.Results) {
 
 	for _, name := range res.HostKey {
 		bits, detail := 0, ""
-		if strings.Contains(name, "rsa") && res.RSAHostKeyBits > 0 {
-			bits, detail = res.RSAHostKeyBits, fmt.Sprintf("RSA %d-bit host key", res.RSAHostKeyBits)
+		if strings.Contains(name, "rsa") {
+			bits = res.RSAHostKeySizes[name]
+			if len(res.HostKey) == 1 && len(res.RSAHostKeySizes) == 0 {
+				bits = res.RSAHostKeyBits
+			}
+			if bits > 0 {
+				detail = fmt.Sprintf("RSA %d-bit host key", bits)
+			} else {
+				detail = "RSA host key size unknown"
+			}
+		}
+		if strings.Contains(name, "rsa") && bits == 0 {
+			if id, ok := pol.SSH.HostKey[name]; ok {
+				rating := pol.Rate(id, r.on, 0, nil, nil)
+				if pol.Category(rating.Status) != "forbidden" {
+					rating.Status = policy.NotCovered
+					rating.Next = nil
+				}
+				r.Add("Host key algorithms", name, detail, rating)
+				continue
+			}
 		}
 		r.Rate("Host key algorithms", pol.SSH.HostKey, name, detail, bits, nil, nil)
 	}
@@ -48,6 +68,23 @@ func (r *Report) SSH(res *sshprobe.Results) {
 		r.Note("the server offers different algorithms in each direction; both directions are listed together")
 	}
 	r.Notes = append(r.Notes, res.Notes...)
+}
+
+// gexForMethod never reuses one negotiated method's prime for another.
+func gexForMethod(res *sshprobe.Results, name string) []sshprobe.GEXPrime {
+	var primes []sshprobe.GEXPrime
+	count := 0
+	for _, k := range res.Kex {
+		if strings.HasPrefix(k, "diffie-hellman-group-exchange-") {
+			count++
+		}
+	}
+	for _, prime := range res.GEXPrimes {
+		if prime.Method == name || prime.Method == "" && count == 1 {
+			primes = append(primes, prime)
+		}
+	}
+	return primes
 }
 
 // gexRating turns the primes a server returned for group exchange into the

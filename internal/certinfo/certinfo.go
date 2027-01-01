@@ -4,6 +4,7 @@
 package certinfo
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -150,6 +151,9 @@ func Parse(der []byte) (*Info, error) {
 	} else if len(rest) > 0 {
 		return nil, fmt.Errorf("certificate: trailing data")
 	}
+	if !c.TBS.SigAlg.Algorithm.Equal(c.SigAlg.Algorithm) || !bytes.Equal(c.TBS.SigAlg.Parameters.FullBytes, c.SigAlg.Parameters.FullBytes) {
+		return nil, fmt.Errorf("certificate: conflicting signature algorithm identifiers")
+	}
 	sum := sha256.Sum256(der)
 	info := &Info{
 		Subject: name(c.TBS.Subject.FullBytes),
@@ -173,12 +177,12 @@ func Parse(der []byte) (*Info, error) {
 		info.KeyType = "OID " + keyOID
 	case "RSA":
 		var pub struct {
-			N *big.Int
-			E int
+			N, E *big.Int
 		}
-		if _, err := asn1.Unmarshal(c.TBS.SPKI.PublicKey.RightAlign(), &pub); err == nil && pub.N != nil {
-			info.KeyBits = pub.N.BitLen()
+		if rest, err := asn1.Unmarshal(c.TBS.SPKI.PublicKey.RightAlign(), &pub); err != nil || len(rest) != 0 || pub.N == nil || pub.N.Sign() <= 0 || pub.E.Sign() <= 0 {
+			return nil, fmt.Errorf("certificate: malformed RSA public key")
 		}
+		info.KeyBits = pub.N.BitLen()
 	case "ECDSA":
 		var curve asn1.ObjectIdentifier
 		if _, err := asn1.Unmarshal(c.TBS.SPKI.Algorithm.Parameters.FullBytes, &curve); err == nil {

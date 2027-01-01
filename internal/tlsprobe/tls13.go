@@ -158,7 +158,7 @@ func newKeyShare(group uint16) (*keyShare, error) {
 			public: pub.FillBytes(make([]byte, size)),
 			secret: func(server []byte) ([]byte, error) {
 				y := new(big.Int).SetBytes(server)
-				if y.Cmp(big.NewInt(1)) <= 0 || y.Cmp(p) >= 0 {
+				if len(server) != size || y.Cmp(big.NewInt(1)) <= 0 || y.Cmp(new(big.Int).Sub(p, big.NewInt(1))) >= 0 {
 					return nil, errors.New("bad ffdhe share")
 				}
 				return new(big.Int).Exp(y, x, p).FillBytes(make([]byte, size)), nil
@@ -423,13 +423,18 @@ func parseTLS13Certificate(msg []byte) [][]byte {
 	r := &reader{b: msg}
 	r.bytes(r.u8()) // certificate_request_context
 	list := &reader{b: r.bytes(r.u24())}
+	if r.err || len(r.b) != 0 {
+		return nil
+	}
 	var chain [][]byte
-	for len(list.b) > 0 && !list.err {
-		cert := list.bytes(list.u24())
+	for len(list.b) > 0 {
+		n := list.u24()
+		cert := list.bytes(n)
 		list.bytes(list.u16()) // extensions
-		if cert != nil {
-			chain = append(chain, cert)
+		if list.err || n == 0 {
+			return nil
 		}
+		chain = append(chain, cert)
 	}
 	return chain
 }

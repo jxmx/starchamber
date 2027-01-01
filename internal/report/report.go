@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"starchamber/internal/chain"
 	"starchamber/policy"
@@ -73,8 +75,35 @@ func (r *Report) Add(section, name, detail string, rating policy.Rating) {
 		f.Score = &sc
 	}
 	r.Findings = append(r.Findings, f)
-	r.Status = r.pol.Worse(r.Status, rating.Status)
+	r.Status = r.reportWorse(r.Status, rating.Status)
+	for _, c := range rating.Components {
+		r.Status = r.reportWorse(r.Status, c.Status)
+	}
 	r.Category = r.pol.Category(r.Status)
+}
+
+// reportWorse preserves actionable failures independently of the policy
+// display ordering. An unrated observation must not erase a deprecated one.
+func (r *Report) reportWorse(a, b string) string {
+	rank := func(status string) int {
+		switch r.pol.Category(status) {
+		case "forbidden":
+			return 3
+		case "deprecated":
+			return 2
+		case "unrated":
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	if rank(a) > rank(b) {
+		return a
+	}
+	return r.pol.Worse(a, b)
 }
 
 // AddUnlisted records an identifier the policy does not list.
@@ -118,6 +147,24 @@ func (r *Report) ExitCode() int {
 	return 0
 }
 
+// errorWriter retains the first output error while keeping the rendering code simple.
+type errorWriter struct {
+	out io.Writer
+	err error
+}
+
+func (w *errorWriter) Write(b []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, e := w.out.Write(b)
+	if e == nil && n != len(b) {
+		e = io.ErrShortWrite
+	}
+	w.err = e
+	return n, e
+}
+
 // WriteJSON writes the report as JSON.
 func (r *Report) WriteJSON(w io.Writer) error {
 	enc := json.NewEncoder(w)
@@ -125,11 +172,36 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	return enc.Encode(r)
 }
 
+// displayText makes characters a terminal would act on or hide (controls,
+// bidirectional overrides, invalid UTF-8) visible, because servers choose much
+// of the text in a report. The stored evidence and JSON keep the original.
+func displayText(s string) string {
+	var out strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		switch {
+		case r == utf8.RuneError && n == 1:
+			fmt.Fprintf(&out, "\\x%02x", s[0])
+		case unicode.IsPrint(r):
+			out.WriteRune(r)
+		case r < 0x100:
+			fmt.Fprintf(&out, "\\x%02x", r)
+		case r < 0x10000:
+			fmt.Fprintf(&out, "\\u%04x", r)
+		default:
+			fmt.Fprintf(&out, "\\U%08x", r)
+		}
+		s = s[n:]
+	}
+	return out.String()
+}
+
 // WriteText writes a human-readable report. verbose adds every component.
-func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
-	fmt.Fprintf(w, "%s %s\npolicy %s, evaluated for %s", r.Protocol, r.Target, r.Policy, r.Date)
+func (r *Report) WriteText(out io.Writer, verbose bool, pal Palette) error {
+	w := &errorWriter{out: out}
+	fmt.Fprintf(w, "%s %s\npolicy %s, evaluated for %s", displayText(r.Protocol), displayText(r.Target), displayText(r.Policy), displayText(r.Date))
 	if r.Version != "" {
-		fmt.Fprintf(w, ", starchamber %s", r.Version)
+		fmt.Fprintf(w, ", starchamber %s", displayText(r.Version))
 	}
 	fmt.Fprintln(w)
 	section := ""
@@ -138,7 +210,7 @@ func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
 	for _, f := range r.Findings {
 		if f.Section != section {
 			section = f.Section
-			fmt.Fprintf(w, "\n%s\n", section)
+			fmt.Fprintf(w, "\n%s\n", displayText(section))
 		}
 		counts[f.Category]++
 		worst = max(worst, f.score())
@@ -148,12 +220,12 @@ func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
 		}
 		var extra []string
 		if f.Detail != "" {
-			extra = append(extra, f.Detail)
+			extra = append(extra, displayText(f.Detail))
 		}
 		if f.Next != nil {
-			extra = append(extra, fmt.Sprintf("%s from %s", r.pol.Category(f.Next.Status), f.Next.From))
+			extra = append(extra, fmt.Sprintf("%s from %s", displayText(r.pol.Category(f.Next.Status)), displayText(f.Next.From)))
 		}
-		line := "  " + pal.Paint(fmt.Sprintf("%-11s %s", label, f.Name), f.score())
+		line := "  " + pal.Paint(fmt.Sprintf("%-11s %s", displayText(label), displayText(f.Name)), f.score())
 		if len(extra) > 0 {
 			line += "  (" + strings.Join(extra, "; ") + ")"
 		}
@@ -162,12 +234,12 @@ func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
 			if !verbose && c.Status == policy.Acceptable {
 				continue
 			}
-			text := c.Primitive + ": " + pal.Paint(c.Status, componentScore(r.pol, c.Status))
+			text := displayText(c.Primitive) + ": " + pal.Paint(displayText(c.Status), componentScore(r.pol, c.Status))
 			if c.Basis != "" && c.Basis != "nist" && c.Basis != "cnsa" {
-				text += " [" + c.Basis + "]"
+				text += " [" + displayText(c.Basis) + "]"
 			}
 			if verbose && c.Note != "" {
-				text += " - " + c.Note
+				text += " - " + displayText(c.Note)
 			}
 			fmt.Fprintf(w, "              - %s\n", text)
 		}
@@ -178,16 +250,17 @@ func (r *Report) WriteText(w io.Writer, verbose bool, pal Palette) {
 	if len(r.Notes) > 0 {
 		fmt.Fprintf(w, "\nNotes\n")
 		for _, n := range r.Notes {
-			fmt.Fprintf(w, "  - %s\n", n)
+			fmt.Fprintf(w, "  - %s\n", displayText(n))
 		}
 	}
 	if len(r.Findings) == 0 || worst < 0 {
 		worst = Score(r.pol, policy.Rating{Status: r.Status}, r.on)
 	}
 	fmt.Fprintf(w, "\nResult: %s (%d permitted, %d deprecated, %d forbidden, %d unrated)\n",
-		pal.Paint(strings.ToUpper(r.Category), worst),
+		pal.Paint(displayText(strings.ToUpper(r.Category)), worst),
 		counts["permitted"], counts["deprecated"], counts["forbidden"], counts["unrated"])
 	if pal.Enabled() {
 		fmt.Fprintf(w, "Scale: good %s bad   %s\n", pal.Bar(24), pal.Paint("unrated", -1))
 	}
+	return w.err
 }

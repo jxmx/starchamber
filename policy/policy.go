@@ -98,15 +98,17 @@ type Step struct {
 
 // Primitive is an algorithm as the policy rates it.
 type Primitive struct {
-	Schedule string `toml:"schedule"`
-	Basis    string `toml:"basis"`
-	NIST     string `toml:"nist"`   // the NIST catalog row
-	Source   string `toml:"source"` // other documents the row comes from
-	Note     string `toml:"note"`
-	MinBits  int    `toml:"min_bits"`
-	BelowMin string `toml:"below_min"`
-	MaxBits  int    `toml:"max_bits"`
-	AboveMax string `toml:"above_max"`
+	Schedule       string `toml:"schedule"`
+	Basis          string `toml:"basis"`
+	NIST           string `toml:"nist"`   // the NIST catalog row
+	Source         string `toml:"source"` // other documents the row comes from
+	Note           string `toml:"note"`
+	MinBits        int    `toml:"min_bits"`
+	BelowMin       string `toml:"below_min"`
+	MaxBits        int    `toml:"max_bits"`
+	AboveMax       string `toml:"above_max"`
+	AllowedBits    []int  `toml:"allowed_bits"`
+	OutsideAllowed string `toml:"outside_allowed"`
 }
 
 // outOfRange reports the status for a key or group size outside the
@@ -119,6 +121,8 @@ func (pr Primitive) outOfRange(bits int) string {
 		return pr.BelowMin
 	case pr.MaxBits > 0 && bits > pr.MaxBits:
 		return pr.AboveMax
+	case len(pr.AllowedBits) > 0 && !slices.Contains(pr.AllowedBits, bits):
+		return pr.OutsideAllowed
 	}
 	return ""
 }
@@ -140,6 +144,9 @@ type Table map[string]Ident
 
 // ByCode finds an identifier by its numeric code.
 func (t Table) ByCode(code int64) (Ident, bool) {
+	if code == 0 {
+		return Ident{}, false
+	}
 	for _, id := range t {
 		if id.Code == code {
 			return id, true
@@ -273,8 +280,8 @@ func (p *Policy) validate() error {
 		bad("meta.unlisted: unknown status %q", p.Meta.Unlisted)
 	}
 	for _, s := range p.Meta.Severity {
-		if p.Meta.ReportAs[s] == "" {
-			bad("meta.report_as has no entry for %q", s)
+		if !slices.Contains([]string{"permitted", "deprecated", "forbidden", "unrated"}, p.Meta.ReportAs[s]) {
+			bad("meta.report_as has invalid or missing category for %q", s)
 		}
 	}
 	for name, steps := range p.Schedules {
@@ -321,12 +328,35 @@ func (p *Policy) validate() error {
 		if (pr.MaxBits == 0) != (pr.AboveMax == "") {
 			bad("primitive %s: max_bits and above_max go together", name)
 		}
+		if pr.MinBits < 0 || pr.MaxBits < 0 {
+			bad("primitive %s: negative bit bound", name)
+		}
+		if (len(pr.AllowedBits) == 0) != (pr.OutsideAllowed == "") || pr.OutsideAllowed != "" && !slices.Contains(p.Meta.Severity, pr.OutsideAllowed) {
+			bad("primitive %s: allowed_bits needs valid outside_allowed status", name)
+		}
+		seenSizes := map[int]bool{}
+		for _, bits := range pr.AllowedBits {
+			if bits <= 0 || seenSizes[bits] || pr.MinBits > 0 && bits < pr.MinBits || pr.MaxBits > 0 && bits > pr.MaxBits {
+				bad("primitive %s: invalid allowed size %d", name, bits)
+			}
+			seenSizes[bits] = true
+		}
 		if pr.MaxBits > 0 && pr.MaxBits < pr.MinBits {
 			bad("primitive %s: max_bits is below min_bits", name)
 		}
 	}
 	for path, t := range p.Tables() {
+		codes := map[int64]string{}
 		for name, id := range t {
+			if id.Code != 0 {
+				if other, ok := codes[id.Code]; ok {
+					bad("%s: duplicate code %d (%s, %s)", path, id.Code, other, name)
+				}
+				codes[id.Code] = name
+			}
+			if id.Bits < 0 {
+				bad("%s.%q: negative bit size", path, name)
+			}
 			id.Name = name
 			t[name] = id
 			for _, u := range id.Uses {

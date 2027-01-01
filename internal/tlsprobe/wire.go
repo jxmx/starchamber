@@ -306,32 +306,52 @@ func parseServerHello(msg []byte) (*serverHello, error) {
 	r := &reader{b: msg}
 	sh := &serverHello{version: uint16(r.u16())}
 	random := r.bytes(32)
-	r.bytes(r.u8()) // session id
+	sessionLen := r.u8()
+	r.bytes(sessionLen)
 	sh.suite = uint16(r.u16())
-	r.u8() // compression
-	if r.err {
-		return nil, errors.New("short ServerHello")
+	compression := r.u8()
+	if r.err || sessionLen > 32 || compression != 0 {
+		return nil, errors.New("invalid ServerHello")
 	}
 	sh.hrr = string(random) == string(helloRetryRandom)
-	if len(r.b) >= 2 {
-		exts := &reader{b: r.bytes(r.u16())}
-		for len(exts.b) >= 4 && !exts.err {
-			typ, body := exts.u16(), exts.bytes(exts.u16())
-			e := &reader{b: body}
-			switch typ {
-			case extSupportedVersions:
-				if v := e.u16(); !e.err {
-					sh.version = uint16(v)
-				}
-			case extKeyShare:
-				if g := e.u16(); !e.err {
-					sh.group, sh.hasGroup = uint16(g), true
-				}
-				if len(e.b) >= 2 {
-					sh.share = e.bytes(e.u16())
+	if len(r.b) == 0 {
+		if sh.hrr {
+			return nil, errors.New("HelloRetryRequest without extensions")
+		}
+		return sh, nil
+	}
+	exts := &reader{b: r.bytes(r.u16())}
+	if r.err || len(r.b) != 0 {
+		return nil, errors.New("invalid ServerHello extension vector")
+	}
+	seen := map[int]bool{}
+	for len(exts.b) > 0 {
+		typ, body := exts.u16(), exts.bytes(exts.u16())
+		if exts.err || seen[typ] {
+			return nil, errors.New("invalid or duplicate ServerHello extension")
+		}
+		seen[typ] = true
+		e := &reader{b: body}
+		switch typ {
+		case extSupportedVersions:
+			sh.version = uint16(e.u16())
+		case extKeyShare:
+			sh.group, sh.hasGroup = uint16(e.u16()), true
+			if !sh.hrr {
+				sh.share = e.bytes(e.u16())
+				if len(sh.share) == 0 {
+					return nil, errors.New("empty server key share")
 				}
 			}
+		default:
+			continue
 		}
+		if e.err || len(e.b) != 0 {
+			return nil, errors.New("invalid ServerHello extension body")
+		}
+	}
+	if sh.hrr && sh.version != VersionTLS13 {
+		return nil, errors.New("invalid HelloRetryRequest version")
 	}
 	return sh, nil
 }
@@ -339,11 +359,17 @@ func parseServerHello(msg []byte) (*serverHello, error) {
 func parseCertificateList(msg []byte) [][]byte {
 	r := &reader{b: msg}
 	list := &reader{b: r.bytes(r.u24())}
+	if r.err || len(r.b) != 0 {
+		return nil
+	}
 	var certs [][]byte
-	for len(list.b) > 0 && !list.err {
-		if c := list.bytes(list.u24()); c != nil {
-			certs = append(certs, c)
+	for len(list.b) > 0 {
+		n := list.u24()
+		cert := list.bytes(n)
+		if list.err || n == 0 {
+			return nil
 		}
+		certs = append(certs, cert)
 	}
 	return certs
 }
@@ -420,5 +446,8 @@ func readSSLv2(conn net.Conn) bool {
 		return false
 	}
 	// SERVER-HELLO: type, session-id-hit, cert type, version(2), cert len(2), cipher specs len(2)...
-	return msg[0] == 4 && binary.BigEndian.Uint16(msg[7:9]) > 0
+	certLen := int(binary.BigEndian.Uint16(msg[5:7]))
+	cipherLen := int(binary.BigEndian.Uint16(msg[7:9]))
+	connIDLen := int(binary.BigEndian.Uint16(msg[9:11]))
+	return msg[0] == 4 && binary.BigEndian.Uint16(msg[3:5]) == VersionSSL2 && cipherLen > 0 && cipherLen%3 == 0 && 11+certLen+cipherLen+connIDLen == len(msg)
 }

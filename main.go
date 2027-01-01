@@ -63,21 +63,26 @@ func main() {
 // -ldflags "-X main.version=v1". Releases are v1, v2, v3...
 var version = "dev"
 
-func printVersion(w io.Writer) int {
-	fmt.Fprintf(w, "starchamber %s\n", version)
+func printVersion(w, stderr io.Writer) int {
+	fail := func(err error) int { fmt.Fprintf(stderr, "starchamber: %v\n", err); return 3 }
+	if _, err := fmt.Fprintf(w, "starchamber %s\n", version); err != nil {
+		return fail(err)
+	}
 	for _, name := range policy.ProfileNames() {
 		id := "(does not load)"
 		if p, err := policy.Profile(name); err == nil {
 			id = p.Meta.PolicyID
 		}
-		fmt.Fprintf(w, "  profile %-6s %s\n", name, id)
+		if _, err := fmt.Fprintf(w, "  profile %-6s %s\n", name, id); err != nil {
+			return fail(err)
+		}
 	}
 	return 0
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && (args[0] == "version" || args[0] == "-version" || args[0] == "--version") {
-		return printVersion(stdout)
+		return printVersion(stdout, stderr)
 	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(stderr, usage)
@@ -104,20 +109,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	versionFlag := fs.Bool("version", false, "")
 
 	// Allow flags before and after the target.
-	var positional []string
-	for {
-		if err := fs.Parse(rest); err != nil {
-			return 3
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		positional = append(positional, fs.Arg(0))
-		rest = fs.Args()[1:]
+	positional, parseErr := parseIntermixed(fs, rest)
+	if parseErr != nil {
+		return 3
 	}
 
 	if *versionFlag {
-		return printVersion(stdout)
+		return printVersion(stdout, stderr)
 	}
 
 	fail := func(err error) int {
@@ -173,6 +171,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	host, addr := splitTarget(positional[0], port)
 
 	var rep *report.Report
+	nothingRated := false // the target does not speak the protocol
 	switch cmd {
 	case "tls", "smtp", "imap", "imaps", "http3":
 		dial := func() (net.Conn, error) { return net.DialTimeout("tcp", addr, *timeout) }
@@ -217,6 +216,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			rep.FetchIssuers = chain.HTTPFetcher(*timeout)
 		}
 		rep.TLS(res)
+		nothingRated = len(res.Versions) == 0
 		rep.Data = res
 	case "ssh":
 		res, err := sshprobe.Probe(addr, *timeout)
@@ -233,9 +233,45 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	} else {
-		rep.WriteText(stdout, *verbose, pal)
+		if err := rep.WriteText(stdout, *verbose, pal); err != nil {
+			return fail(err)
+		}
+	}
+	if nothingRated {
+		return fail(fmt.Errorf("%s accepted no SSL or TLS version, so nothing was rated", addr))
 	}
 	return rep.ExitCode()
+}
+
+// parseIntermixed permits flags on either side of a target while honoring the
+// standard end-of-options delimiter. A non-boolean flag owns its next value,
+// even when that value starts with a dash.
+func parseIntermixed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for len(args) > 0 {
+		arg := args[0]
+		if arg == "--" {
+			return append(positional, args[1:]...), nil
+		}
+		if arg == "-" || !strings.HasPrefix(arg, "-") {
+			positional = append(positional, arg)
+			args = args[1:]
+			continue
+		}
+		name, _, inline := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		n := 1
+		if f := fs.Lookup(name); f != nil && !inline {
+			boolean, ok := f.Value.(interface{ IsBoolFlag() bool })
+			if (!ok || !boolean.IsBoolFlag()) && len(args) > 1 {
+				n = 2
+			}
+		}
+		if err := fs.Parse(args[:n]); err != nil {
+			return nil, err
+		}
+		args = args[n:]
+	}
+	return positional, nil
 }
 
 // palette decides whether to color output: always, never, or (auto) when

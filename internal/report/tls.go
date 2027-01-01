@@ -17,6 +17,7 @@ func (r *Report) TLS(res *tlsprobe.Results) {
 	pol := r.pol
 
 	if len(res.Versions) == 0 {
+		r.Add("Protocol versions", "none accepted", "nothing to rate", policy.Rating{Status: policy.NotCovered})
 		r.Note("the server accepted no SSL or TLS version")
 	}
 	for _, v := range res.Versions {
@@ -56,43 +57,8 @@ func (r *Report) TLS(res *tlsprobe.Results) {
 
 	leaves := r.certificates(res.CertChains)
 
-	for _, code := range res.TLS12SigAlgs {
-		id, ok := pol.TLS.SignatureSchemes.ByCode(int64(code))
-		if !ok {
-			r.AddUnlisted("TLS 1.2 signature schemes", codeName("tls.signature_schemes", code), "")
-			continue
-		}
-		bits, subst, detail := 0, map[string][]string(nil), ""
-		if strings.HasPrefix(id.Name, "rsa_") {
-			if c := firstKey(leaves, "RSA"); c != nil {
-				bits, detail = c.KeyBits, c.KeyLabel()+" certificate"
-			}
-		}
-		// In TLS 1.2 an ECDSA scheme only names the hash; the curve is the certificate's.
-		var extra []string
-		if strings.HasPrefix(id.Name, "ecdsa_") && !strings.Contains(id.Name, "brainpool") {
-			if c := firstKey(leaves, "ECDSA"); c != nil {
-				subst, extra = r.curveSubst(id, c.Curve)
-				detail = c.KeyLabel() + " certificate"
-			}
-		}
-		r.Rate("TLS 1.2 signature schemes", pol.TLS.SignatureSchemes, id.Name, detail, bits, extra, subst)
-	}
-
-	for _, code := range res.TLS13SigAlgs {
-		id, ok := pol.TLS.SignatureSchemes.ByCode(int64(code))
-		if !ok {
-			r.AddUnlisted("TLS 1.3 signature schemes", codeName("tls.signature_schemes", code), "")
-			continue
-		}
-		bits, detail := 0, ""
-		if strings.HasPrefix(id.Name, "rsa_") {
-			if c := firstKey(leaves, "RSA"); c != nil {
-				bits, detail = c.KeyBits, c.KeyLabel()+" certificate"
-			}
-		}
-		r.Rate("TLS 1.3 signature schemes", pol.TLS.SignatureSchemes, id.Name, detail, bits, nil, nil)
-	}
+	r.signatureSchemes("TLS 1.2 signature schemes", tlsprobe.VersionTLS12, res.TLS12SigAlgs, res.SignatureObservations)
+	r.signatureSchemes("TLS 1.3 signature schemes", tlsprobe.VersionTLS13, res.TLS13SigAlgs, res.SignatureObservations)
 
 	if len(res.Versions) > 0 && len(leaves) == 0 {
 		r.Add("Certificates", "certificate not retrieved", "see notes", policy.Rating{Status: policy.NotCovered})
@@ -180,13 +146,77 @@ func (r *Report) groups(res *tlsprobe.Results) {
 	}
 }
 
-func firstKey(leaves []*certinfo.Info, keyType string) *certinfo.Info {
-	for _, c := range leaves {
-		if c.KeyType == keyType {
-			return c
+// signatureSchemes associates only the leaf observed in that particular
+// exchange. Missing associations remain explicit rather than guessing.
+func (r *Report) signatureSchemes(section string, version uint16, codes []uint16, observations []tlsprobe.SignatureObservation) {
+	for _, code := range codes {
+		id, ok := r.pol.TLS.SignatureSchemes.ByCode(int64(code))
+		if !ok {
+			r.AddUnlisted(section, codeName("tls.signature_schemes", code), "")
+			continue
+		}
+		associated := false
+		rated := map[string]bool{} // by key type and size: servers may hold several like certificates
+		for _, observed := range observations {
+			if observed.Version != version || observed.Scheme != code {
+				continue
+			}
+			associated = true
+			key, _ := certinfo.Parse(observed.Leaf) // nil if it does not parse
+			label := ""
+			if key != nil {
+				label = key.KeyLabel()
+			}
+			if !rated[label] {
+				rated[label] = true
+				r.rateSignature(section, version, id, key)
+			}
+		}
+		if !associated {
+			r.rateSignature(section, version, id, nil)
 		}
 	}
-	return nil
+}
+
+// rateSignature rates a signature scheme with the certificate key that used
+// it, or as unrated if the rating depends on a key that is not known.
+func (r *Report) rateSignature(section string, version uint16, id policy.Ident, key *certinfo.Info) {
+	bits, detail := 0, ""
+	var subst map[string][]string
+	var extra []string
+	needsRSA := strings.HasPrefix(id.Name, "rsa_")
+	needsCurve := version == tlsprobe.VersionTLS12 && strings.HasPrefix(id.Name, "ecdsa_") && !strings.Contains(id.Name, "brainpool")
+	unknown := false
+	if needsRSA {
+		if key != nil && key.KeyType == "RSA" && key.KeyBits > 0 {
+			bits = key.KeyBits
+			detail = key.KeyLabel() + " certificate"
+		} else {
+			unknown = true
+			detail = "RSA certificate key size unknown"
+		}
+	}
+	if needsCurve {
+		if key != nil && key.KeyType == "ECDSA" && key.Curve != "" {
+			subst, extra = r.curveSubst(id, key.Curve)
+			detail = key.KeyLabel() + " certificate"
+		} else {
+			unknown = true
+			detail = "TLS 1.2 certificate curve unknown"
+			subst = map[string][]string{}
+			for _, u := range id.Uses {
+				if strings.HasPrefix(u, "ecdsa-") {
+					subst[u] = nil
+				}
+			}
+		}
+	}
+	rating := r.pol.Rate(id, r.on, bits, extra, subst)
+	if unknown && r.pol.Category(rating.Status) != "forbidden" {
+		rating.Status = policy.NotCovered
+		rating.Next = nil
+	}
+	r.Add(section, id.Name, detail, rating)
 }
 
 // certificates rates every certificate on each chain the server sent, from
@@ -196,10 +226,31 @@ func firstKey(leaves []*certinfo.Info, keyType string) *certinfo.Info {
 // With r.FetchIssuers set, issuers the server did not send are fetched from
 // the caIssuers URLs. It returns the leaves.
 func (r *Report) certificates(chains [][][]byte) []*certinfo.Info {
+	type observed struct {
+		cert   *chain.Cert
+		index  int
+		issuer *chain.Cert
+	}
+	// Chains that differ only in length name the same URLs: fetch each once.
+	type fetched struct {
+		ders [][]byte
+		err  error
+	}
+	cache := map[string]fetched{}
+	fetch := func(url string) ([][]byte, error) {
+		f, ok := cache[url]
+		if !ok {
+			f.ders, f.err = r.FetchIssuers(url)
+			cache[url] = f
+		}
+		return f.ders, f.err
+	}
+	var observations []observed
+	indices := map[string]int{}
 	var leaves []*certinfo.Info
-	rated := map[string]bool{} // certificates already rated, by SHA-256
+	var unused, unresolved []*chain.Cert
 	for _, sent := range chains {
-		path, unused, errs := chain.Build(sent)
+		path, others, errs := chain.Build(sent)
 		for _, err := range errs {
 			r.Note("could not parse a certificate: %v", err)
 		}
@@ -209,36 +260,63 @@ func (r *Report) certificates(chains [][][]byte) []*certinfo.Info {
 		leaves = append(leaves, path[0].Info)
 		if r.FetchIssuers != nil {
 			var notes []string
-			path, notes = chain.Complete(path, r.FetchIssuers, 5)
-			r.Notes = append(r.Notes, notes...)
+			path, notes = chain.Complete(path, fetch, 5)
+			for _, n := range notes {
+				if !slices.Contains(r.Notes, n) {
+					r.Notes = append(r.Notes, n)
+				}
+			}
 		}
 		for i, c := range path {
-			if rated[c.SHA256] {
-				continue
-			}
-			rated[c.SHA256] = true
 			var issuer *chain.Cert
 			if i+1 < len(path) {
 				issuer = path[i+1]
-			} else if c.SelfIssued() {
+			} else if c.SelfSigned() {
 				issuer = c
 			}
-			r.certificate(c, i, issuer)
-		}
-		for _, c := range unused {
-			if !rated[c.SHA256] {
-				r.Note("the server sent a certificate that is not on the leaf's chain: %s", c.Subject)
-			}
-		}
-		if top := path[len(path)-1]; !top.SelfIssued() {
-			how := "was not sent by the server"
-			if r.FetchIssuers == nil {
-				how += " (-fetch-issuers fetches it from the caIssuers URL)"
+			if pos, exists := indices[c.SHA256]; exists {
+				// A later chain may have the issuer, or a verified one, that an
+				// earlier chain lacked.
+				old := &observations[pos]
+				if issuer != nil && (old.issuer == nil || chain.Relation(c, old.issuer) != chain.SignatureVerified &&
+					chain.Relation(c, issuer) == chain.SignatureVerified) {
+					old.issuer = issuer
+				}
+				if i == 0 {
+					old.index = 0
+				}
 			} else {
-				how += " and could not be fetched"
+				indices[c.SHA256] = len(observations)
+				observations = append(observations, observed{c, i, issuer})
 			}
-			r.Note("the chain ends at %s: its issuer, %s, %s, so that issuer's key is not rated", top.Subject, top.Issuer, how)
 		}
+		unused = append(unused, others...)
+		if top := path[len(path)-1]; !top.SelfSigned() {
+			unresolved = append(unresolved, top)
+		}
+	}
+	for _, o := range observations {
+		r.certificate(o.cert, o.index, o.issuer)
+	}
+	warned := map[string]bool{}
+	for _, c := range unused {
+		if _, known := indices[c.SHA256]; !known && !warned[c.SHA256] {
+			r.Note("the server sent a certificate that is not on the leaf's chain: %s", c.Subject)
+			warned[c.SHA256] = true
+		}
+	}
+	for _, top := range unresolved {
+		if observations[indices[top.SHA256]].issuer != nil || warned[top.SHA256] {
+			continue
+		}
+		warned[top.SHA256] = true
+		how := "was not sent by the server"
+		if r.FetchIssuers == nil {
+			how += " (-fetch-issuers fetches it from the caIssuers URL)"
+		} else {
+			how += " and could not be fetched"
+		}
+		r.Note("the chain ends at %s: its issuer, %s, %s, so that issuer's key is not rated", top.Subject, top.Issuer, how)
 	}
 	return leaves
 }
@@ -251,7 +329,7 @@ func (r *Report) certificate(c *chain.Cert, i int, issuer *chain.Cert) {
 	switch {
 	case i == 0:
 		role = "leaf"
-	case c.SelfIssued():
+	case c.SelfSigned():
 		role = "root"
 	}
 	who := fmt.Sprintf("%s, sha256 %s", c.Subject, c.SHA256[:16])
@@ -266,7 +344,7 @@ func (r *Report) certificate(c *chain.Cert, i int, issuer *chain.Cert) {
 		r.RateAs(section, keyName, pol.X509.PublicKeys, c.KeyType, who, c.KeyBits, nil, nil)
 	}
 
-	if i > 0 && c.SelfIssued() {
+	if i > 0 && c.SelfSigned() {
 		return // a root's self-signature
 	}
 	sigName := role + " signature " + c.SigAlg
@@ -278,6 +356,9 @@ func (r *Report) certificate(c *chain.Cert, i int, issuer *chain.Cert) {
 		detail = "self-signed; " + who
 	default:
 		detail = fmt.Sprintf("signed by %s key %s; %s", issuer.Subject, issuer.KeyLabel(), who)
+		if chain.Relation(c, issuer) != chain.SignatureVerified {
+			detail += "; issuer matched by name, signature not verified"
+		}
 	}
 	id, ok := pol.X509.SignatureAlgorithms[c.SigAlg]
 	if !ok {

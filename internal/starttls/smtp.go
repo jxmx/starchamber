@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,6 +30,9 @@ func SMTP(addr, ehlo string, timeout time.Duration) func() (net.Conn, error) {
 }
 
 func smtpUpgrade(conn net.Conn, ehlo string) error {
+	if ehlo == "" || strings.IndexFunc(ehlo, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
+		return fmt.Errorf("smtp: EHLO name must be one nonempty token without control characters")
+	}
 	r := bufio.NewReader(conn)
 	if _, err := reply(r, 220); err != nil {
 		return fmt.Errorf("smtp greeting: %w", err)
@@ -70,12 +74,18 @@ func reply(r *bufio.Reader, want int) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		line = strings.TrimRight(line, "\r\n")
-		if len(line) < 3 {
+		if !strings.HasSuffix(line, "\r\n") {
+			return nil, fmt.Errorf("malformed reply terminator")
+		}
+		line = strings.TrimSuffix(line, "\r\n")
+		if len(line) < 3 || strings.Trim(line[:3], "0123456789") != "" {
 			return nil, fmt.Errorf("malformed reply %q", line)
 		}
-		var code int
-		if _, err := fmt.Sscanf(line[:3], "%d", &code); err != nil {
+		if len(line) > 3 && line[3] != ' ' && line[3] != '-' {
+			return nil, fmt.Errorf("malformed reply %q", line)
+		}
+		code, err := strconv.Atoi(line[:3])
+		if err != nil {
 			return nil, fmt.Errorf("malformed reply %q", line)
 		}
 		if code != want {
