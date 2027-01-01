@@ -30,6 +30,7 @@ collect() {
 	mkdir -p "$dir"
 	gh release download "$tag" --dir "$dir"
 	(cd "$dir" && sha256sum -c --quiet SHA256SUMS) || die "checksums do not match in $dir"
+	find "$dir" -type f ! -name SHA256SUMS -exec chmod +x {} +
 	echo
 	echo "Builds of $tag, checksums verified:"
 	ls -1 "$dir" | sed "s|^|  $dir/|"
